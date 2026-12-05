@@ -287,7 +287,7 @@ struct MutantsArgs {
     #[arg(long, value_name = "ID", conflicts_with_all = [
         "in_diff", "fail_on_survivors", "tier", "timeout", "time_budget", "max_mutants",
         "no_retry", "no_doctests", "no_schema", "no_selection", "no_cache", "no_run", "files",
-        "list",
+        "exclude", "list",
     ])]
     inspect: Option<String>,
     /// With `--inspect`: read the coverage map only from the cache. The command then
@@ -295,7 +295,8 @@ struct MutantsArgs {
     #[arg(long, requires = "inspect")]
     no_build: bool,
     /// List the mutants of the package, and run nothing. The command compiles
-    /// nothing and runs no test. Each mutant has the status `pending`.
+    /// nothing and runs no test. Each mutant has the status `pending`, or `excluded`
+    /// when `--exclude` names it.
     #[arg(long, conflicts_with_all = [
         "fail_on_survivors", "timeout", "time_budget", "max_mutants", "no_retry",
         "no_doctests", "no_run", "keep_work_dir", "test_workspace",
@@ -357,9 +358,9 @@ struct MutantsArgs {
     /// and the report names the other members that depend on it.
     #[arg(long)]
     test_workspace: bool,
-    /// Run no mutant with this id, and give it the status `excluded`: a mutant no test
-    /// can tell apart from the original, for example. The flag can repeat. An id
-    /// that names no mutant of the run changes nothing.
+    /// Run no mutant with this id, and give it the status `excluded`. Use this
+    /// for a mutant that no test can detect. The flag can repeat. An id that
+    /// names no mutant of the run changes nothing.
     #[arg(long = "exclude", value_name = "ID", value_parser = mutant_id_arg)]
     exclude: Vec<String>,
     /// Put mutants only in this file or folder, by the path from the workspace root.
@@ -843,5 +844,16 @@ mod tests {
         for bad in ["ab", "0123456789abcdefg", "000000000000000x"] {
             assert!(mutant_id_arg(bad).is_err(), "{bad}");
         }
+        assert!(matches!(
+            parse(&os(&[
+                "cargo-fallow",
+                "mutants",
+                "--inspect",
+                "0123456789abcdef",
+                "--exclude",
+                "0123456789abcdef",
+            ])),
+            Parsed::Exit(EXIT_INVALID_INPUT)
+        ));
     }
 }

@@ -136,10 +136,11 @@ cargo fallow mutants --package my-crate --fail-on-survivors --exclude 3f6c1d2a9b
 - The mutant gets the status `excluded`, a `reason`, and no action.
   `summary.excluded` gives the number of these mutants.
 - No gate counts an excluded mutant, and the score does not include it. Thus,
-  the `surviving-mutants` gate passes when each survivor is excluded.
+  the `surviving-mutants` gate passes when `--exclude` names each survivor.
 - `--list` also takes the flag, so the list shows the status that a run gives.
-- An id that names no mutant of the run changes nothing. A value that is not 16
-  hexadecimal digits is a usage error.
+- An id that names no mutant of the run changes nothing. Uppercase hexadecimal
+  digits become lowercase. A value that is not 16 hexadecimal digits is a usage
+  error.
 
 The id does not include the line, so an edit in another part of the file
 usually does not change it. These edits give a new id:
@@ -298,7 +299,7 @@ stays in the rebuild tier.
 | `no_coverage` | No test executes the mutant, no build compiles it (for example, it is under a `cfg` that is off), or the package has no test that passes. `reason` says which. |
 | `compile_error` | The mutant does not compile, or its compile took longer than the limit. The limit is 3 times the clean build, with a minimum of 30 seconds. A mutant in a `const fn` can loop in the compiler. |
 | `runtime_error` | The run gave no test result. `reason` says why, for example a kill by the memory guard. |
-| `pending` | The run stopped before this mutant, because of `--time-budget`, `--max-mutants`, `--no-run` or low memory. `--list` gives each mutant this status. |
+| `pending` | The run stopped before this mutant, because of `--time-budget`, `--max-mutants`, `--no-run` or low memory. `--list` gives each non-excluded mutant this status. |
 | `excluded` | `--exclude` names the id of the mutant, so no test ran with it. No gate counts it. |
 
 The score is `killed + timeout` over `killed + timeout + survived`.

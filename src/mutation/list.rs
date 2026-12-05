@@ -22,9 +22,10 @@ impl Engine<'_> {
             .and_then(|cached| cached.cache.read_map(cached.key)))
     }
 
-    /// Each mutant of this run with the status `pending`, in the order of a report.
-    /// A rebuild mutant is a candidate: a run can find that no build reads it. A
-    /// map in the cache fills only the selection part.
+    /// Each mutant of this run with the status `pending`, or `excluded` when
+    /// `--exclude` names its id, in the order of a report. A rebuild mutant is a
+    /// candidate: a run can find that no build reads it. A map in the cache fills
+    /// only the selection part.
     pub fn list(&self) -> Result<(Vec<MutantRow>, Stages), CliError> {
         let (rewrites, rewrites_outside_diff) = self.find_rewrites();
         let schema = if self.options.tier.has_schema() {

@@ -1234,77 +1234,95 @@ impl Engine<'_> {
         rebuild_unread: &BTreeSet<u64>,
         rows: &mut Vec<MutantRow>,
     ) -> (Vec<Job>, Vec<Job>) {
-        let schema_planned = self.without_excluded(schema_planned, rows);
-        let rebuild_planned = self.without_excluded(rebuild_planned, rows);
-        let unread_text = "no build reads this code with the default features";
-        let (mut schema_jobs, mut rebuild_jobs) = (Vec::new(), Vec::new());
-        for mut planned in schema_planned {
-            let row = rows.len();
-            let message = schema
-                .removed
-                .iter()
-                .find(|(id, _)| *id == planned.id)
-                .map(|(_, message)| message.clone());
-            let broke_schema = message.is_some() || schema.never_compiled;
-            if self.options.no_schema {
+        let mut jobs = (Vec::new(), Vec::new());
+        for planned in schema_planned {
+            self.assign_schema(planned, schema, rows, &mut jobs);
+        }
+        for planned in rebuild_planned {
+            self.assign_rebuild(planned, rebuild_unread, rows, &mut jobs.1);
+        }
+        jobs
+    }
+
+    fn assign_schema(
+        &self,
+        mut planned: Planned,
+        schema: &SchemaStage,
+        rows: &mut Vec<MutantRow>,
+        (schema_jobs, rebuild_jobs): &mut (Vec<Job>, Vec<Job>),
+    ) {
+        if self.options.no_schema {
+            planned.row.tier = Tier::Rebuild;
+        }
+        if exclude(&self.options.exclude, &mut planned.row) {
+            rows.push(planned.row);
+            return;
+        }
+        let row = rows.len();
+        if self.options.no_schema {
+            rows.push(planned.row.clone());
+            rebuild_jobs.push(Job { row, planned });
+            return;
+        }
+        let message = schema
+            .removed
+            .iter()
+            .find(|(id, _)| *id == planned.id)
+            .map(|(_, message)| message.clone());
+        if message.is_some() || schema.never_compiled {
+            planned.row.removed_from_schema = true;
+            if self.options.tier.has_rebuild() {
                 planned.row.tier = Tier::Rebuild;
                 rows.push(planned.row.clone());
                 rebuild_jobs.push(Job { row, planned });
-            } else if broke_schema {
-                planned.row.removed_from_schema = true;
-                if self.options.tier.has_rebuild() {
-                    planned.row.tier = Tier::Rebuild;
-                    rows.push(planned.row.clone());
-                    rebuild_jobs.push(Job { row, planned });
-                } else {
-                    let reason = message.unwrap_or_else(|| "the schema never compiled".to_owned());
-                    apply_verdict(
-                        &mut planned.row,
-                        Verdict::with_reason(Status::CompileError, reason),
-                    );
-                    rows.push(planned.row);
-                }
-            } else if schema.unread.contains(&planned.id) {
+            } else {
+                let reason = message.unwrap_or_else(|| "the schema never compiled".to_owned());
                 apply_verdict(
                     &mut planned.row,
-                    Verdict::with_reason(Status::NoCoverage, unread_text),
+                    Verdict::with_reason(Status::CompileError, reason),
                 );
                 rows.push(planned.row);
-            } else {
-                rows.push(planned.row.clone());
-                schema_jobs.push(Job { row, planned });
             }
+        } else if schema.unread.contains(&planned.id) {
+            apply_verdict(
+                &mut planned.row,
+                Verdict::with_reason(
+                    Status::NoCoverage,
+                    "no build reads this code with the default features",
+                ),
+            );
+            rows.push(planned.row);
+        } else {
+            rows.push(planned.row.clone());
+            schema_jobs.push(Job { row, planned });
         }
-        for mut planned in rebuild_planned {
-            let row = rows.len();
-            if rebuild_unread.contains(&planned.id) {
-                apply_verdict(
-                    &mut planned.row,
-                    Verdict::with_reason(Status::NoCoverage, unread_text),
-                );
-                rows.push(planned.row);
-            } else {
-                rows.push(planned.row.clone());
-                rebuild_jobs.push(Job { row, planned });
-            }
-        }
-        (schema_jobs, rebuild_jobs)
     }
 
-    /// Gives each mutant that `--exclude` names its row, with the status
-    /// `excluded` and no job, and returns the other mutants.
-    fn without_excluded(&self, planned: Vec<Planned>, rows: &mut Vec<MutantRow>) -> Vec<Planned> {
-        planned
-            .into_iter()
-            .filter_map(|mut planned| {
-                if exclude(&self.options.exclude, &mut planned.row) {
-                    rows.push(planned.row);
-                    None
-                } else {
-                    Some(planned)
-                }
-            })
-            .collect()
+    fn assign_rebuild(
+        &self,
+        mut planned: Planned,
+        rebuild_unread: &BTreeSet<u64>,
+        rows: &mut Vec<MutantRow>,
+        rebuild_jobs: &mut Vec<Job>,
+    ) {
+        if exclude(&self.options.exclude, &mut planned.row) {
+            rows.push(planned.row);
+            return;
+        }
+        let row = rows.len();
+        if rebuild_unread.contains(&planned.id) {
+            apply_verdict(
+                &mut planned.row,
+                Verdict::with_reason(
+                    Status::NoCoverage,
+                    "no build reads this code with the default features",
+                ),
+            );
+            rows.push(planned.row);
+        } else {
+            rows.push(planned.row.clone());
+            rebuild_jobs.push(Job { row, planned });
+        }
     }
 
     /// Moves a schema job to the rebuild tier when a test that the schema build broke
