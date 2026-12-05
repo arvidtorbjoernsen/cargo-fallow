@@ -186,23 +186,18 @@ impl Walk<'_> {
         let Some(body) = function.body() else {
             return;
         };
-        let return_type =
-            function
-                .ret_type()
-                .and_then(|ret| ret.ty())
-                .map_or_else(String::new, |ty| {
-                    ty.syntax()
-                        .text()
-                        .to_string()
-                        .chars()
-                        .filter(|c| !c.is_whitespace())
-                        .collect()
-                });
+        let return_type = function
+            .ret_type()
+            .and_then(|ret| ret.ty())
+            .map_or_else(String::new, |ty| type_text(&ty));
         let Some(values) = return_values(&return_type) else {
             self.found.unknown_return_types += 1;
             return;
         };
         let range = range_of(body.syntax());
+        // An opaque type is one concrete type, and the arms of a switch have two
+        // types, so such a mutant is only a rebuild.
+        let schema = (!return_type.contains("impl ")).then(|| (range.clone(), Shape::Block));
         let body_text = self.text.get(range.clone()).unwrap_or_default();
         let inner = body_text
             .trim_start_matches('{')
@@ -220,7 +215,7 @@ impl Walk<'_> {
                 replacement: format!("{{ {value} }}"),
                 under_cfg,
                 probe: ProbeSpot::AfterBrace(range.start + 1),
-                schema: Some((range.clone(), Shape::Block)),
+                schema: schema.clone(),
             });
         }
     }
@@ -429,8 +424,10 @@ const MAX_RETURN_VALUES: usize = 8;
 /// the type has no known value. The text `` is a function with no return type.
 ///
 /// A type with no entry gets `Default::default()`. That does not compile for each
-/// type, and a mutant that does not compile only costs one failed compile. A type
-/// with a reference, a raw pointer or a trait has no such value, so it stays out.
+/// type, and a mutant that does not compile only costs one failed compile. A raw
+/// pointer or a trait object has no such value, so it stays out. A reference, an
+/// array and `impl Iterator` get the values of cargo-mutants (`src/fnvalue.rs`): a
+/// leaked value, each value repeated, and an empty or one-item iterator.
 fn return_values(ty: &str) -> Option<Vec<String>> {
     let plain = |values: &[&str]| Some(values.iter().map(|&value| value.to_owned()).collect());
     match ty {
@@ -440,12 +437,97 @@ fn return_values(ty: &str) -> Option<Vec<String>> {
         "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => plain(&["0", "1", "-1"]),
         "f32" | "f64" => plain(&["0.0", "1.0", "-1.0"]),
         "String" => plain(&["String::new()", "\"xyzzy\".into()"]),
-        _ if ty.starts_with('&') && ty.ends_with("str") && !ty.contains("mut") => {
-            plain(&["\"\"", "\"xyzzy\""])
-        }
+        _ if ty.starts_with('&') => reference_values(ty),
         _ if ty.starts_with('(') => tuple_values(ty),
+        _ if ty.starts_with('[') => array_values(ty),
+        _ if ty.starts_with("impl ") => iterator_values(ty),
         _ => generic_return_values(ty),
     }
+}
+
+/// The text of a type with no whitespace, but with one space between two words,
+/// so that `&'a mut T` and `impl Iterator` keep their words apart.
+fn type_text(ty: &ast::Type) -> String {
+    let mut text = String::new();
+    for token in ty
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+    {
+        if text.ends_with(is_word) && token.text().starts_with(is_word) {
+            text.push(' ');
+        }
+        text.push_str(token.text());
+    }
+    text
+}
+
+/// True for a character of a word: of a keyword, a name or a lifetime.
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The values of a reference, which a function can return only when they live
+/// long enough: a leaked `Vec` for a slice and a leaked `Box` for each other type.
+fn reference_values(ty: &str) -> Option<Vec<String>> {
+    let rest = ty.strip_prefix('&')?;
+    let rest = rest.strip_prefix('\'').map_or(rest, |lifetime| {
+        lifetime.trim_start_matches(is_word).trim_start()
+    });
+    let (mutable, referent) = match rest.strip_prefix("mut") {
+        Some(after) if !after.starts_with(is_word) => (true, after.trim_start()),
+        _ => (false, rest),
+    };
+    if referent == "str" {
+        return (!mutable).then(|| vec!["\"\"".to_owned(), "\"xyzzy\"".to_owned()]);
+    }
+    let slice = referent
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .filter(|inner| split_top(inner, ';').is_some_and(|parts| parts.len() == 1));
+    if let Some(element) = slice {
+        let values = return_values(element).unwrap_or_default();
+        return Some(wrapped(
+            "Vec::leak(Vec::new())",
+            &values,
+            "Vec::leak(vec![",
+            "])",
+        ));
+    }
+    let values = return_values(referent)?;
+    Some(wrapped("", &values, "Box::leak(Box::new(", "))"))
+}
+
+/// The values of an array: each value of its element, repeated.
+fn array_values(ty: &str) -> Option<Vec<String>> {
+    let inner = ty.strip_prefix('[')?.strip_suffix(']')?;
+    let [element, length] = split_top(inner, ';')?[..] else {
+        return None;
+    };
+    let values = return_values(element)?;
+    Some(wrapped("", &values, "[", &format!("; {length}]")))
+}
+
+/// The values of `impl Iterator<Item = T>`: an empty iterator, and one with each
+/// value of `T`. Another opaque type has no value.
+fn iterator_values(ty: &str) -> Option<Vec<String>> {
+    let bounds = split_top(ty.strip_prefix("impl ")?, '+')?;
+    let item = bounds.iter().find_map(|bound| {
+        let (head, args) = bound.split_once('<')?;
+        if head.rsplit("::").next() != Some("Iterator") {
+            return None;
+        }
+        let args = split_type_list(args.strip_suffix('>')?)?;
+        args.first()?.strip_prefix("Item=")
+    })?;
+    let values = return_values(item).unwrap_or_default();
+    Some(wrapped(
+        "::std::iter::empty()",
+        &values,
+        "::std::iter::once(",
+        ")",
+    ))
 }
 
 /// The values of a tuple: each mix of the values of its parts.
@@ -492,16 +574,7 @@ fn generic_return_values(ty: &str) -> Option<Vec<String>> {
     let wrap = |open: &str, close: &str, first: &str| -> Option<Vec<String>> {
         let inner = split_type_list(args)?;
         let values = return_values(inner.first()?)?;
-        Some(
-            first
-                .is_empty()
-                .then(Vec::new)
-                .unwrap_or_else(|| vec![first.to_owned()])
-                .into_iter()
-                .chain(values.iter().map(|value| format!("{open}{value}{close}")))
-                .take(MAX_RETURN_VALUES)
-                .collect(),
-        )
+        Some(wrapped(first, &values, open, close))
     };
     match head.rsplit("::").next().unwrap_or(head) {
         "Option" => wrap("Some(", ")", "None").or_else(|| Some(vec!["None".to_owned()])),
@@ -513,6 +586,17 @@ fn generic_return_values(ty: &str) -> Option<Vec<String>> {
     }
 }
 
+/// `first` unless it is empty, then each value between `open` and `close`, at most
+/// `MAX_RETURN_VALUES` of them.
+fn wrapped(first: &str, values: &[String], open: &str, close: &str) -> Vec<String> {
+    (!first.is_empty())
+        .then(|| first.to_owned())
+        .into_iter()
+        .chain(values.iter().map(|value| format!("{open}{value}{close}")))
+        .take(MAX_RETURN_VALUES)
+        .collect()
+}
+
 /// True for a type that `Default::default()` cannot give.
 fn has_no_default(ty: &str) -> bool {
     ty.starts_with('&')
@@ -521,13 +605,20 @@ fn has_no_default(ty: &str) -> bool {
         || ty.starts_with("impl")
         || ty.starts_with("dyn")
         || ty.starts_with("fn(")
-        || ty.starts_with("unsafefn")
+        || ty.starts_with("unsafe ")
+        || ty.starts_with("extern ")
+        || ty.starts_with("extern\"")
         || ty.starts_with('[')
 }
 
-/// Splits a list of types at the top level. A function type has a `->`, and that `>`
-/// has no match, so such a list gets `None`.
+/// Splits a list of types at the top level.
 fn split_type_list(text: &str) -> Option<Vec<&str>> {
+    split_top(text, ',')
+}
+
+/// Splits a type text at each `separator` at the top level. A function type has a
+/// `->`, and that `>` has no match, so such a text gets `None`.
+fn split_top(text: &str, separator: char) -> Option<Vec<&str>> {
     if text.contains("->") {
         return None;
     }
@@ -536,7 +627,7 @@ fn split_type_list(text: &str) -> Option<Vec<&str>> {
         match c {
             '<' | '(' | '[' => depth += 1,
             '>' | ')' | ']' => depth -= 1,
-            ',' if depth == 0 => {
+            _ if c == separator && depth == 0 => {
                 parts.push(&text[start..at]);
                 start = at + 1;
             }
@@ -693,17 +784,95 @@ mod tests {
         assert_eq!(values("Result<Foo,E>"), ["Ok(Default::default())"]);
         assert_eq!(values("Option<Foo>"), ["None", "Some(Default::default())"]);
         for ty in [
-            "&mutFoo",
-            "&Foo",
-            "*constu8",
-            "implIterator",
-            "dynFoo",
+            "&mut str",
+            "&dyn Foo",
+            "*const u8",
+            "impl Display",
+            "dyn Foo",
             "!",
             "fn(u8)->u8",
+            "unsafe fn()",
+            "extern\"C\"fn(u8)",
+            "[u8]",
         ] {
             assert_eq!(return_values(ty), None, "{ty}");
         }
-        assert_eq!(values("Option<&Foo>"), ["None"]);
+        assert_eq!(values("Option<&dyn Foo>"), ["None"]);
+    }
+
+    #[test]
+    fn a_borrowed_or_opaque_type_gets_the_values_of_cargo_mutants() {
+        let leaked = [
+            "Vec::leak(Vec::new())",
+            "Vec::leak(vec![0])",
+            "Vec::leak(vec![1])",
+        ];
+        let boxed_default = ["Box::leak(Box::new(Default::default()))"];
+        for (ty, values) in [
+            ("&[u8]", &leaked[..]),
+            ("&'a mut [u8]", &leaked),
+            ("&mut[u8]", &leaked),
+            (
+                "&[Foo]",
+                &[
+                    "Vec::leak(Vec::new())",
+                    "Vec::leak(vec![Default::default()])",
+                ],
+            ),
+            (
+                "Option<&'a [u8]>",
+                &[
+                    "None",
+                    "Some(Vec::leak(Vec::new()))",
+                    "Some(Vec::leak(vec![0]))",
+                    "Some(Vec::leak(vec![1]))",
+                ],
+            ),
+            (
+                "&bool",
+                &["Box::leak(Box::new(true))", "Box::leak(Box::new(false))"],
+            ),
+            ("&mut Foo", &boxed_default),
+            ("&'a mutex::Guard", &boxed_default),
+            (
+                "anyhow::Result<&Value>",
+                &["Ok(Box::leak(Box::new(Default::default())))"],
+            ),
+            ("[&'a str; 6]", &["[\"\"; 6]", "[\"xyzzy\"; 6]"]),
+            ("[u8; N]", &["[0; N]", "[1; N]"]),
+            (
+                "impl Iterator<Item = &str> + '_",
+                &[
+                    "::std::iter::empty()",
+                    "::std::iter::once(\"\")",
+                    "::std::iter::once(\"xyzzy\")",
+                ],
+            ),
+            (
+                "impl std::iter::Iterator<Item = u8>",
+                &[
+                    "::std::iter::empty()",
+                    "::std::iter::once(0)",
+                    "::std::iter::once(1)",
+                ],
+            ),
+            ("impl Iterator<Item = dyn Foo>", &["::std::iter::empty()"]),
+        ] {
+            let source = format!("fn f() -> {ty} {{ todo!() }}");
+            let expected: Vec<String> = values
+                .iter()
+                .map(|value| format!("fn f() -> {ty} {{ {value} }}"))
+                .collect();
+            assert_eq!(only_operator(&source, "return-value"), expected, "{ty}");
+        }
+    }
+
+    #[test]
+    fn an_opaque_return_value_is_only_a_rebuild() {
+        let found =
+            found("fn f() -> impl Iterator<Item = u8> { x() }\nfn g() -> &'static [u8] { x() }");
+        let forms: Vec<bool> = found.rewrites.iter().map(|r| r.schema.is_some()).collect();
+        assert_eq!(forms, [false, false, false, true, true, true]);
     }
 
     #[test]
@@ -862,7 +1031,7 @@ mod tests {
     #[test]
     fn unknown_return_types_are_counted() {
         for source in [
-            "fn f() -> impl Iterator<Item = u8> { x() }",
+            "fn f() -> impl Display { x() }",
             "fn f() -> *const u8 { x() }",
             "fn f() -> &'static mut str { x() }",
         ] {
