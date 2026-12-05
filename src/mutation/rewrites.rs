@@ -27,6 +27,8 @@ use crate::parse::{Edition, ParseOutcome, with_parsed};
 pub enum ProbeSpot {
     /// Around an expression, as `({ name; expr })`.
     Wrap(Range<usize>),
+    /// Around a shorthand struct field `x`, as `x: ({ name; x })`.
+    ShorthandField(Range<usize>),
     /// At the start of a block, after this offset.
     AfterBrace(usize),
 }
@@ -129,7 +131,7 @@ impl Walk<'_> {
             } else if let Some(matched) = ast::MatchExpr::cast(node.clone()) {
                 self.match_arms(&matched, under_cfg);
             } else if let Some(record) = ast::RecordExpr::cast(node) {
-                self.struct_fields(&record, under_cfg);
+                self.struct_fields(&record);
             }
         }
     }
@@ -188,10 +190,8 @@ impl Walk<'_> {
         let Some(body) = function.body() else {
             return;
         };
-        let return_type = function
-            .ret_type()
-            .and_then(|ret| ret.ty())
-            .map_or_else(String::new, |ty| type_text(&ty));
+        let ret_ty = function.ret_type().and_then(|ret| ret.ty());
+        let return_type = ret_ty.as_ref().map_or_else(String::new, type_text);
         let Some(values) = return_values(&return_type) else {
             self.found.unknown_return_types += 1;
             return;
@@ -199,7 +199,12 @@ impl Walk<'_> {
         let range = range_of(body.syntax());
         // An opaque type is one concrete type, and the arms of a switch have two
         // types, so such a mutant is only a rebuild.
-        let schema = (!return_type.contains("impl ")).then(|| (range.clone(), Shape::Block));
+        let has_impl_trait = ret_ty.as_ref().is_some_and(|ty| {
+            ty.syntax()
+                .descendants()
+                .any(|node| node.kind() == SyntaxKind::IMPL_TRAIT_TYPE)
+        });
+        let schema = (!has_impl_trait).then(|| (range.clone(), Shape::Block));
         let body_text = self.text.get(range.clone()).unwrap_or_default();
         let inner = body_text
             .trim_start_matches('{')
@@ -284,8 +289,8 @@ impl Walk<'_> {
     /// Deletes each field of a struct expression with a base, as in
     /// `S { a: 1, ..base }`: the field then takes the value of the base. Without a
     /// base a deleted field does not compile. A switch cannot remove a field, so
-    /// the mutant is only a rebuild, and its probe wraps the whole expression.
-    fn struct_fields(&mut self, record: &ast::RecordExpr, under_cfg: bool) {
+    /// the mutant is only a rebuild, and its probe stays inside the field.
+    fn struct_fields(&mut self, record: &ast::RecordExpr) {
         let Some(list) = record.record_expr_field_list() else {
             return;
         };
@@ -293,6 +298,18 @@ impl Walk<'_> {
             return;
         }
         for field in list.fields() {
+            let Some(field_cfg) = attr_context(field.syntax()) else {
+                continue;
+            };
+            let Some(expr) = field.expr() else {
+                continue;
+            };
+            let expr_range = range_of(expr.syntax());
+            let probe = if field.colon_token().is_some() {
+                ProbeSpot::Wrap(expr_range)
+            } else {
+                ProbeSpot::ShorthandField(expr_range)
+            };
             let range = range_of(field.syntax());
             let end = field
                 .syntax()
@@ -306,8 +323,8 @@ impl Walk<'_> {
                 operator: "deleted-struct-field",
                 range: range.start..end,
                 replacement: String::new(),
-                under_cfg,
-                probe: ProbeSpot::Wrap(range_of(record.syntax())),
+                under_cfg: field_cfg,
+                probe,
                 schema: None,
             });
         }
@@ -341,6 +358,7 @@ impl Walk<'_> {
         };
         let probe = match part.probe {
             ProbeSpot::Wrap(range) => ProbeSpot::Wrap(map(range)),
+            ProbeSpot::ShorthandField(range) => ProbeSpot::ShorthandField(map(range)),
             ProbeSpot::AfterBrace(offset) => ProbeSpot::AfterBrace(self.offsets.original(offset)),
         };
         // A switch reads a runtime value, and a constant context cannot.
@@ -456,14 +474,15 @@ const fn arithmetic_swaps(kind: SyntaxKind) -> Option<&'static [&'static str]> {
 /// The most replacement bodies of one return type.
 const MAX_RETURN_VALUES: usize = 8;
 
-/// The replacement bodies of a return type without whitespace, or `None` when
-/// the type has no known value. The text `` is a function with no return type.
+/// The replacement bodies of a normalized return type from `type_text`, or
+/// `None` when the type has no known value. The text `` is a function with no
+/// return type.
 ///
 /// A type with no entry gets `Default::default()`. That does not compile for each
 /// type, and a mutant that does not compile only costs one failed compile. A raw
-/// pointer or a trait object has no such value, so it stays out. A reference, an
-/// array and `impl Iterator` get the values of cargo-mutants (`src/fnvalue.rs`): a
-/// leaked value, each value repeated, and an empty or one-item iterator.
+/// pointer or a trait object has no such value, so it stays out. A reference uses
+/// a leaked `Vec` or `Box`, an array repeats each element value, and
+/// `impl Iterator` uses an empty or one-item iterator.
 fn return_values(ty: &str) -> Option<Vec<String>> {
     let plain = |values: &[&str]| Some(values.iter().map(|&value| value.to_owned()).collect());
     match ty {
@@ -476,7 +495,7 @@ fn return_values(ty: &str) -> Option<Vec<String>> {
         _ if ty.starts_with('&') => reference_values(ty),
         _ if ty.starts_with('(') => tuple_values(ty),
         _ if ty.starts_with('[') => array_values(ty),
-        _ if ty.starts_with("impl ") => iterator_values(ty),
+        _ if strip_keyword(ty, "impl").is_some() => iterator_values(ty),
         _ => generic_return_values(ty),
     }
 }
@@ -504,6 +523,12 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+/// Strips a leading keyword when a word character does not follow it.
+fn strip_keyword<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
+    let after = text.strip_prefix(keyword)?;
+    (!after.starts_with(is_word)).then(|| after.trim_start())
+}
+
 /// The values of a reference, which a function can return only when they live
 /// long enough: a leaked `Vec` for a slice and a leaked `Box` for each other type.
 fn reference_values(ty: &str) -> Option<Vec<String>> {
@@ -511,9 +536,9 @@ fn reference_values(ty: &str) -> Option<Vec<String>> {
     let rest = rest.strip_prefix('\'').map_or(rest, |lifetime| {
         lifetime.trim_start_matches(is_word).trim_start()
     });
-    let (mutable, referent) = match rest.strip_prefix("mut") {
-        Some(after) if !after.starts_with(is_word) => (true, after.trim_start()),
-        _ => (false, rest),
+    let (mutable, referent) = match strip_keyword(rest, "mut") {
+        Some(after) => (true, after),
+        None => (false, rest),
     };
     if referent == "str" {
         return (!mutable).then(|| vec!["\"\"".to_owned(), "\"xyzzy\"".to_owned()]);
@@ -548,8 +573,12 @@ fn array_values(ty: &str) -> Option<Vec<String>> {
 /// The values of `impl Iterator<Item = T>`: an empty iterator, and one with each
 /// value of `T`. Another opaque type has no value.
 fn iterator_values(ty: &str) -> Option<Vec<String>> {
-    let bounds = split_top(ty.strip_prefix("impl ")?, '+')?;
+    let bounds = split_top(strip_keyword(ty, "impl")?, '+')?;
     let item = bounds.iter().find_map(|bound| {
+        let bound = bound
+            .strip_prefix('(')
+            .and_then(|inner| inner.strip_suffix(')'))
+            .unwrap_or(bound);
         let (head, args) = bound.split_once('<')?;
         if head.rsplit("::").next() != Some("Iterator") {
             return None;
@@ -570,6 +599,10 @@ fn iterator_values(ty: &str) -> Option<Vec<String>> {
 fn tuple_values(ty: &str) -> Option<Vec<String>> {
     let inner = ty.strip_prefix('(')?.strip_suffix(')')?;
     let parts = split_type_list(inner)?;
+    // A parenthesized type `(T)` has no trailing comma; a 1-tuple `(T,)` does.
+    if parts.len() == 1 && !inner.ends_with(',') {
+        return return_values(parts[0]);
+    }
     let mut mixes = vec![Vec::new()];
     for part in &parts {
         let values = return_values(part)?;
@@ -638,12 +671,11 @@ fn has_no_default(ty: &str) -> bool {
     ty.starts_with('&')
         || ty.starts_with('*')
         || ty.starts_with('!')
-        || ty.starts_with("impl")
-        || ty.starts_with("dyn")
+        || strip_keyword(ty, "impl").is_some()
+        || strip_keyword(ty, "dyn").is_some()
         || ty.starts_with("fn(")
-        || ty.starts_with("unsafe ")
-        || ty.starts_with("extern ")
-        || ty.starts_with("extern\"")
+        || strip_keyword(ty, "unsafe").is_some()
+        || strip_keyword(ty, "extern").is_some()
         || ty.starts_with('[')
 }
 
@@ -756,6 +788,14 @@ pub fn render_probe(original: &str, rewrites: &[&Rewrite]) -> String {
                 opens.push((range.start, usize::MAX - range.end, text));
                 closes.push((range.end, range.start, " })"));
             }
+            ProbeSpot::ShorthandField(range) => {
+                let field_name = &original[range.clone()];
+                let mut text = String::new();
+                // A write to a `String` cannot fail.
+                let _ = write!(text, "{field_name}: ({{ {name}; ");
+                opens.push((range.start, usize::MAX - range.end, text));
+                closes.push((range.end, range.start, " })"));
+            }
             ProbeSpot::AfterBrace(offset) => {
                 opens.push((*offset, usize::MAX, format!(" {name}; ")));
             }
@@ -845,13 +885,18 @@ mod tests {
     }
 
     #[test]
-    fn a_borrowed_or_opaque_type_gets_the_values_of_cargo_mutants() {
+    fn borrowed_array_and_iterator_types_get_return_values() {
         let leaked = [
             "Vec::leak(Vec::new())",
             "Vec::leak(vec![0])",
             "Vec::leak(vec![1])",
         ];
         let boxed_default = ["Box::leak(Box::new(Default::default()))"];
+        let iter_u8 = [
+            "::std::iter::empty()",
+            "::std::iter::once(0)",
+            "::std::iter::once(1)",
+        ];
         for (ty, values) in [
             ("&[u8]", &leaked[..]),
             ("&'a mut [u8]", &leaked),
@@ -884,6 +929,8 @@ mod tests {
             ),
             ("[&'a str; 6]", &["[\"\"; 6]", "[\"xyzzy\"; 6]"]),
             ("[u8; N]", &["[0; N]", "[1; N]"]),
+            ("Option<[u8; 4]>", &["None", "Some([0; 4])", "Some([1; 4])"]),
+            ("Result<[u8; 4], E>", &["Ok([0; 4])", "Ok([1; 4])"]),
             (
                 "impl Iterator<Item = &str> + '_",
                 &[
@@ -892,14 +939,36 @@ mod tests {
                     "::std::iter::once(\"xyzzy\")",
                 ],
             ),
+            ("impl std::iter::Iterator<Item = u8>", &iter_u8),
+            ("impl ::std::iter::Iterator<Item = u8>", &iter_u8),
+            ("impl 'a + Iterator<Item = u8>", &iter_u8),
+            ("impl (Iterator<Item = u8>) + 'a", &iter_u8),
             (
-                "impl std::iter::Iterator<Item = u8>",
+                "Option<impl Iterator<Item = u8>>",
                 &[
-                    "::std::iter::empty()",
-                    "::std::iter::once(0)",
-                    "::std::iter::once(1)",
+                    "None",
+                    "Some(::std::iter::empty())",
+                    "Some(::std::iter::once(0))",
+                    "Some(::std::iter::once(1))",
                 ],
             ),
+            (
+                "Result<impl Iterator<Item = u8>, E>",
+                &[
+                    "Ok(::std::iter::empty())",
+                    "Ok(::std::iter::once(0))",
+                    "Ok(::std::iter::once(1))",
+                ],
+            ),
+            (
+                "&'a (impl Iterator<Item = u8> + 'a)",
+                &[
+                    "Box::leak(Box::new(::std::iter::empty()))",
+                    "Box::leak(Box::new(::std::iter::once(0)))",
+                    "Box::leak(Box::new(::std::iter::once(1)))",
+                ],
+            ),
+            ("(bool)", &["true", "false"]),
             ("impl Iterator<Item = dyn Foo>", &["::std::iter::empty()"]),
         ] {
             let source = format!("fn f() -> {ty} {{ todo!() }}");
@@ -913,10 +982,24 @@ mod tests {
 
     #[test]
     fn an_opaque_return_value_is_only_a_rebuild() {
-        let found =
-            found("fn f() -> impl Iterator<Item = u8> { x() }\nfn g() -> &'static [u8] { x() }");
+        let found = found(
+            "fn f() -> impl Iterator<Item = u8> { x() }\n\
+             fn g() -> &'static [u8] { x() }\n\
+             fn h<'a>() -> Option<impl 'a + Iterator<Item = u8>> { x() }\n\
+             fn k() -> Result<impl ::std::iter::Iterator<Item = u8>, E> { x() }\n\
+             fn m() -> [u8; my_impl as usize] { x() }",
+        );
         let forms: Vec<bool> = found.rewrites.iter().map(|r| r.schema.is_some()).collect();
-        assert_eq!(forms, [false, false, false, true, true, true]);
+        assert_eq!(
+            forms,
+            [
+                false, false, false, // impl Iterator<Item = u8>
+                true, true, true, // &'static [u8]
+                false, false, false, false, // Option<impl 'a + Iterator<Item = u8>>
+                false, false, false, // Result<impl ::std::iter::Iterator<Item = u8>, E>
+                true, true, // [u8; my_impl as usize]
+            ]
+        );
     }
 
     #[test]
@@ -1167,15 +1250,35 @@ mod tests {
             )
             .is_empty()
         );
-        let found = found(source);
-        let mut fields = found
+        let rewrites = found(source);
+        let mut fields = rewrites
             .rewrites
             .iter()
             .filter(|r| r.operator == "deleted-struct-field");
         assert!(fields.all(|r| r.schema.is_none()));
         assert_eq!(
             all_probes(source),
-            "fn f(b: S) -> S { P;  ({ P; ({ P; S { a: 1, c, ..b } }) }) }"
+            "fn f(b: S) -> S { P;  S { a: ({ P; 1 }), c: ({ P; c }), ..b } }"
+        );
+        let with_cfg = "fn f(b: S, d: u8) -> S { S { #[cfg(test)] a: 1, #[cfg(feature = \"extra\")] c: 2, #[cfg(feature = \"extra\")] d, e: 3, ..b } }";
+        let cfg_found = found(with_cfg);
+        let cfg_fields: Vec<(bool, String)> = cfg_found
+            .rewrites
+            .iter()
+            .filter(|r| r.operator == "deleted-struct-field")
+            .map(|r| (r.under_cfg, with_cfg[r.range.clone()].to_owned()))
+            .collect();
+        assert_eq!(
+            cfg_fields,
+            [
+                (true, "#[cfg(feature = \"extra\")] c: 2,".to_owned()),
+                (true, "#[cfg(feature = \"extra\")] d,".to_owned()),
+                (false, "e: 3,".to_owned()),
+            ]
+        );
+        assert_eq!(
+            all_probes(with_cfg),
+            "fn f(b: S, d: u8) -> S { P;  S { #[cfg(test)] a: 1, #[cfg(feature = \"extra\")] c: ({ P; 2 }), #[cfg(feature = \"extra\")] d: ({ P; d }), e: ({ P; 3 }), ..b } }"
         );
     }
 
