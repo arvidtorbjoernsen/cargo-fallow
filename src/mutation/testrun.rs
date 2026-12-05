@@ -541,6 +541,30 @@ impl<'a> TestName<'a> {
     }
 }
 
+/// One nextest filter for the tests of `names`, or `None` when a name has no
+/// filter or `alone` says that its test does not pass alone with no mutant.
+pub fn filter_of_each(names: &[String], alone: impl Fn(&str) -> bool) -> Option<String> {
+    let filters: Option<Vec<String>> = names
+        .iter()
+        .map(|name| {
+            Some(name.as_str())
+                .filter(|name| alone(name))
+                .and_then(TestName::parse)
+                .map(|name| name.filter())
+        })
+        .collect();
+    match filters?.as_slice() {
+        [] => None,
+        [one] => Some(one.clone()),
+        each => Some(
+            each.iter()
+                .map(|filter| format!("({filter})"))
+                .collect::<Vec<_>>()
+                .join(" | "),
+        ),
+    }
+}
+
 /// Escapes a text for a filter of nextest.
 pub fn escape_filter(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -1115,5 +1139,25 @@ mod tests {
         let result = compare(&clean, &schema);
         assert!(result.regressions.is_empty());
         assert!(!result.tests_pass_with_schema);
+    }
+
+    #[test]
+    fn a_filter_of_each_killer_needs_each_killer_to_pass_alone() {
+        let names = ["p::b$one".to_owned(), "p::b$two".to_owned()];
+        let each = filter_of_each(&names, |_| true).unwrap_or_default();
+        let one = |name: &str| TestName::parse(name).map_or_default(|n| n.filter());
+        assert_eq!(
+            each,
+            format!("({}) | ({})", one("p::b$one"), one("p::b$two"))
+        );
+        let first = filter_of_each(&names[..1], |_| true);
+        assert_eq!(
+            first,
+            Some(one("p::b$one")),
+            "one killer keeps the filter of upstream"
+        );
+        assert_eq!(filter_of_each(&names, |name| name.ends_with("one")), None);
+        assert_eq!(filter_of_each(&["a doctest".to_owned()], |_| true), None);
+        assert_eq!(filter_of_each(&[], |_| true), None);
     }
 }

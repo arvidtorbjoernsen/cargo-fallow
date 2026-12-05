@@ -6,6 +6,7 @@ use fallow_report_protocol::{GateFile, GateOutcome, GateStatus};
 use serde::Serialize;
 
 use crate::gates::RustGateName;
+use crate::mutation::kill_matrix::KillMatrix;
 use crate::mutation::removal::{RoundRecord, Via};
 use crate::mutation::status::{Status, Tier, score};
 use crate::mutation::testrun::TestRun;
@@ -433,6 +434,11 @@ pub struct SelectionInfo {
     pub tests_unmapped: Vec<String>,
     /// The tests that fail when they run alone with no mutant. They decide nothing.
     pub tests_fail_alone: Vec<String>,
+    /// The tests with data in the map, as the map names them. Only the kill matrix
+    /// reads them, so the report does not have them.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub mapped_tests: Vec<String>,
     /// The mutants with no coverage data on their lines, so they ran each test.
     pub mutants_without_line_data: usize,
     /// The mutants that the journal gave. These mutants did not run again.
@@ -526,6 +532,9 @@ pub struct Report {
     pub workspace_tests: Option<WorkspaceTests>,
     /// The memory guard.
     pub guard: GuardInfo,
+    /// The kill matrix of a `--kill-matrix` run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kill_matrix: Option<KillMatrix>,
     /// Each mutant, by tier, file and offset.
     pub mutants: Vec<MutantRow>,
 }
@@ -758,6 +767,7 @@ mod tests {
                     kills: 0,
                     jobs: 1,
                 },
+                kill_matrix: None,
                 mutants: Vec::new(),
             };
             report.gate_has_no_verdict()
