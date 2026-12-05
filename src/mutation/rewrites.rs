@@ -676,15 +676,23 @@ fn split_top(text: &str, separator: char) -> Option<Vec<&str>> {
     Some(parts)
 }
 
+/// True for `_` and a lone binding, also `x @ _`. A binding with another
+/// subpattern, `x @ (1 | 2)`, matches only what its subpattern matches, so it is
+/// no catch-all.
 fn is_catch_all(arm: &ast::MatchArm) -> bool {
     if arm.guard().is_some() {
         return false;
     }
     match arm.pat() {
         Some(ast::Pat::WildcardPat(_)) => true,
-        Some(ast::Pat::IdentPat(ident)) => ident
-            .name()
-            .is_some_and(|name| name.text().chars().next().is_some_and(char::is_lowercase)),
+        Some(ast::Pat::IdentPat(ident)) => {
+            ident
+                .pat()
+                .is_none_or(|sub| matches!(sub, ast::Pat::WildcardPat(_)))
+                && ident
+                    .name()
+                    .is_some_and(|name| name.text().chars().next().is_some_and(char::is_lowercase))
+        }
         _ => false,
     }
 }
@@ -1117,6 +1125,21 @@ mod tests {
         assert_eq!(only_operator(guarded, "deleted-match-arm").len(), 1);
         let upper = "fn f(x: Option<u8>) -> u8 { match x { Some(_) => 2, None => 3 } }";
         assert!(only_operator(upper, "deleted-match-arm").is_empty());
+        let bound = "fn f(x: u8) -> u8 { match x { 0 => 1, y @ (2 | 3) => y, _ => 4 } }";
+        assert_eq!(
+            only_operator(bound, "deleted-match-arm"),
+            [
+                "fn f(x: u8) -> u8 { match x {  y @ (2 | 3) => y, _ => 4 } }",
+                "fn f(x: u8) -> u8 { match x { 0 => 1,  _ => 4 } }",
+            ]
+        );
+        let only_bound = "fn f(x: u8) -> u8 { match x { 0 => 1, y @ 1..=255 => y } }";
+        assert!(only_operator(only_bound, "deleted-match-arm").is_empty());
+        let bound_wildcard = "fn f(x: u8) -> u8 { match x { 0 => 1, y @ _ => y } }";
+        assert_eq!(
+            only_operator(bound_wildcard, "deleted-match-arm"),
+            ["fn f(x: u8) -> u8 { match x {  y @ _ => y } }"]
+        );
     }
 
     #[test]
