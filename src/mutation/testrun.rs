@@ -745,18 +745,19 @@ pub fn classify(
         Exit::Code(Some(0)) => return None,
         Exit::Code(code) => code,
     };
-    if let Some(test) = new_failure(suite, known) {
-        if suite.timed_out.contains(test) {
-            return Some(Verdict::with_reason(
-                Status::Timeout,
-                "the nextest config of the project ended the test at its time limit",
-            ));
-        }
-        let killers = killers(suite, known)
+    let found = killers(suite, known);
+    if !found.is_empty() {
+        let names = found
             .into_iter()
             .map(|name| name.replace('$', " "))
             .collect();
-        return Some(Verdict::killed_by_each(killers));
+        return Some(Verdict::killed_by_each(names));
+    }
+    if new_failure(suite, known).is_some() {
+        return Some(Verdict::with_reason(
+            Status::Timeout,
+            "the nextest config of the project ended the test at its time limit",
+        ));
     }
     if !suite.failed.is_empty() {
         return None;
@@ -1074,6 +1075,25 @@ mod tests {
         assert_eq!(
             verdict(&Exit::Code(Some(100)), &twice, &["old"]),
             Some(Verdict::killed("old"))
+        );
+    }
+
+    #[test]
+    fn a_timed_out_test_does_not_hide_a_killer_that_finishes_later() {
+        let stdout = concat!(
+            r#"{"type":"test","event":"started","name":"p::p$slow"}"#,
+            "\n",
+            r#"{"type":"test","event":"failed","name":"p::p$slow","reason":"time limit exceeded"}"#,
+            "\n",
+            r#"{"type":"test","event":"started","name":"p::p$fast"}"#,
+            "\n",
+            r#"{"type":"test","event":"failed","name":"p::p$fast"}"#,
+            "\n",
+        );
+        let suite = parse_nextest(stdout, SuiteStatus::Completed);
+        assert_eq!(
+            verdict(&Exit::Code(Some(100)), &suite, &[]),
+            Some(Verdict::killed("p::p fast"))
         );
     }
 

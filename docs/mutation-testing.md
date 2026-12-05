@@ -358,7 +358,8 @@ The matrix is `incomplete` when it does not have all the killers of each
 mutant. An incomplete matrix gives no candidate, and `reasons` tells why. These
 conditions make the matrix incomplete:
 
-- A mutant has the status `timeout`, `runtime_error`, `flaky` or `pending`.
+- A mutant has the status `timeout`, `runtime_error`, `flaky`, `pending` or
+  `excluded`.
 - A mutant is `killed`, but no test has its name.
 - The run held only some of the mutants of the package: `--file`, `--in-diff`
   or one `--tier`.

@@ -863,4 +863,21 @@ mod tests {
             Parsed::Exit(EXIT_INVALID_INPUT)
         ));
     }
+
+    #[test]
+    fn kill_matrix_sets_option_and_conflicts_with_list_and_inspect() {
+        let Parsed::Mutants(options) = parse(&os(&["cargo-fallow", "mutants", "--kill-matrix"]))
+        else {
+            panic!("the arguments are valid");
+        };
+        assert!(options.kill_matrix);
+        for conflict in [&["--list"][..], &["--inspect", "0123456789abcdef"]] {
+            let mut args = vec!["cargo-fallow", "mutants", "--kill-matrix"];
+            args.extend_from_slice(conflict);
+            assert!(
+                matches!(parse(&os(&args)), Parsed::Exit(EXIT_INVALID_INPUT)),
+                "{conflict:?}"
+            );
+        }
+    }
 }

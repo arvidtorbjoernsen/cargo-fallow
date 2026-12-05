@@ -356,7 +356,9 @@ impl Engine<'_> {
             &mut schema.info,
         );
         let has_test = clean.nextest.pass + clean.doc.pass > 0;
-        let journal = cached.as_ref().and_then(|cached| self.open_journal(cached));
+        let journal = cached
+            .as_ref()
+            .and_then(|cached| Journal::open_for(&cached.cache, cached.key, self.options));
         let tiers = (schema_setup.as_ref(), &clean_setup);
         let state = RunState {
             selector: selector.as_ref(),
@@ -777,34 +779,6 @@ impl Engine<'_> {
             cached.cache.write_map(cached.key, &built.map);
         }
         Ok(built.map)
-    }
-
-    /// Opens the journal of this source and these options. A journal that does not
-    /// open only costs time after a stop, so the run continues without it.
-    fn open_journal(&self, cached: &CachedTree) -> Option<Journal> {
-        let options = self.options;
-        let setup = format!(
-            "{}|{}|{:?}|{}|{}|{}|{}|{:?}|{}|{}|{}",
-            cached.key,
-            options.test_workspace,
-            options.tier,
-            options.no_schema,
-            options.doctests,
-            options.retry,
-            options.selection,
-            options.timeout,
-            options.memory_limit_mib,
-            options.low_memory_percent,
-            options.kill_matrix,
-        );
-        let path = cached.cache.journal_path(parts_hash(&[&setup]));
-        match Journal::open(&path) {
-            Ok(journal) => Some(journal),
-            Err(err) => {
-                render::warn(&format!("cannot open the journal: {err}"));
-                None
-            }
-        }
     }
 
     /// Runs the schema jobs and then the rebuild jobs.

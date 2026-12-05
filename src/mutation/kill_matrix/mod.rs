@@ -8,10 +8,11 @@
 //! its mutants, one by one or together.
 //!
 //! A candidate needs complete evidence. A mutant that timed out, that a runner or
-//! the guard ended, that two runs disagree on, or that did not run, has no complete
-//! list of killers. A run of part of the package (`--file`, `--in-diff`, one tier)
-//! or a run that stopped early can miss the unique kill of a test, and a kill with
-//! no second look (`--no-retry`) can name a test that failed for another reason.
+//! the guard ended, that two runs disagree on, that did not run, or that
+//! `--exclude` excluded has no complete list of killers. A run of part of the
+//! package (`--file`, `--in-diff`, one tier) or a run that stopped early can miss
+//! the unique kill of a test, and a kill with no second look (`--no-retry`) can
+//! name a test that failed for another reason.
 //! Then the matrix is `incomplete`, and it gives no candidate. A killer that the
 //! matrix misses (a test at its time limit, a test the baseline excluded) makes a
 //! candidate less likely, never more. Equal kill sets make both tests candidates,
@@ -69,11 +70,12 @@ pub struct KillMatrix {
 }
 
 /// The statuses with no complete list of killers, and the words of their reason.
-const UNDECIDED: [(Status, &str); 4] = [
+const UNDECIDED: [(Status, &str); 5] = [
     (Status::Timeout, "timed out"),
     (Status::RuntimeError, "had a runtime error"),
     (Status::Flaky, "were flaky"),
     (Status::Pending, "did not run"),
+    (Status::Excluded, "excluded"),
 ];
 
 /// What the run held, as far as the matrix needs it.
