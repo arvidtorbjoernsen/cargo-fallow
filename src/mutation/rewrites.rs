@@ -12,7 +12,7 @@ use std::fmt::Write;
 use std::ops::Range;
 
 use ra_ap_syntax::ast::{self, HasName};
-use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken};
+use ra_ap_syntax::{AstNode, Direction, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken};
 
 use crate::mutation::id::{IdInput, mutant_id};
 use crate::mutation::schema::PROBE_PREFIX;
@@ -126,8 +126,10 @@ impl Walk<'_> {
                 self.prefix(&prefix, under_cfg);
             } else if let Some(function) = ast::Fn::cast(node.clone()) {
                 self.function(&function, under_cfg);
-            } else if let Some(matched) = ast::MatchExpr::cast(node) {
+            } else if let Some(matched) = ast::MatchExpr::cast(node.clone()) {
                 self.match_arms(&matched, under_cfg);
+            } else if let Some(record) = ast::RecordExpr::cast(node) {
+                self.struct_fields(&record, under_cfg);
             }
         }
     }
@@ -275,6 +277,38 @@ impl Walk<'_> {
                     range_of(condition.syntax()),
                     splice(&range_of(condition.syntax())),
                 )),
+            });
+        }
+    }
+
+    /// Deletes each field of a struct expression with a base, as in
+    /// `S { a: 1, ..base }`: the field then takes the value of the base. Without a
+    /// base a deleted field does not compile. A switch cannot remove a field, so
+    /// the mutant is only a rebuild, and its probe wraps the whole expression.
+    fn struct_fields(&mut self, record: &ast::RecordExpr, under_cfg: bool) {
+        let Some(list) = record.record_expr_field_list() else {
+            return;
+        };
+        if list.spread().is_none() {
+            return;
+        }
+        for field in list.fields() {
+            let range = range_of(field.syntax());
+            let end = field
+                .syntax()
+                .siblings_with_tokens(Direction::Next)
+                .skip(1)
+                .find(|element| !element.kind().is_trivia())
+                .filter(|element| element.kind() == SyntaxKind::COMMA)
+                .map_or(range.end, |comma| usize::from(comma.text_range().end()));
+            self.push(Part {
+                site: field.syntax(),
+                operator: "deleted-struct-field",
+                range: range.start..end,
+                replacement: String::new(),
+                under_cfg,
+                probe: ProbeSpot::Wrap(range_of(record.syntax())),
+                schema: None,
             });
         }
     }
@@ -1083,6 +1117,43 @@ mod tests {
         assert_eq!(only_operator(guarded, "deleted-match-arm").len(), 1);
         let upper = "fn f(x: Option<u8>) -> u8 { match x { Some(_) => 2, None => 3 } }";
         assert!(only_operator(upper, "deleted-match-arm").is_empty());
+    }
+
+    #[test]
+    fn a_struct_field_is_deleted_only_with_a_base() {
+        let source = "fn f(b: S) -> S { S { a: 1, c, ..b } }";
+        assert_eq!(
+            only_operator(source, "deleted-struct-field"),
+            [
+                "fn f(b: S) -> S { S {  c, ..b } }",
+                "fn f(b: S) -> S { S { a: 1,  ..b } }",
+            ]
+        );
+        let last = "const X: S = S {\n    a: 1,\n    c: g(),\n    ..S::DEFAULT\n};";
+        assert_eq!(
+            only_operator(last, "deleted-struct-field")[1],
+            "const X: S = S {\n    a: 1,\n    \n    ..S::DEFAULT\n};"
+        );
+        assert!(
+            only_operator("fn f() -> S { S { a: 1, c: 2 } }", "deleted-struct-field").is_empty()
+        );
+        assert!(
+            only_operator(
+                "fn f(s: S) { let S { a, .. } = s; }",
+                "deleted-struct-field"
+            )
+            .is_empty()
+        );
+        let found = found(source);
+        let mut fields = found
+            .rewrites
+            .iter()
+            .filter(|r| r.operator == "deleted-struct-field");
+        assert!(fields.all(|r| r.schema.is_none()));
+        assert_eq!(
+            all_probes(source),
+            "fn f(b: S) -> S { P;  ({ P; ({ P; S { a: 1, c, ..b } }) }) }"
+        );
     }
 
     #[test]
