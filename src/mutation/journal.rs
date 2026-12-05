@@ -25,6 +25,10 @@ struct Entry {
     status: Status,
     reason: Option<String>,
     killed_by: Option<String>,
+    /// Each killer of a `--kill-matrix` run. A journal from before the field has
+    /// none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    killers: Vec<String>,
     retried: bool,
     duration_ms: u64,
     tests_run: u64,
@@ -40,6 +44,7 @@ impl Entry {
             status: row.status,
             reason: row.reason.clone(),
             killed_by: row.killed_by.clone(),
+            killers: row.killers.clone(),
             retried: row.retried,
             duration_ms: row.duration_ms,
             tests_run: row.tests_run,
@@ -102,6 +107,7 @@ impl Journal {
         row.status = entry.status;
         row.reason.clone_from(&entry.reason);
         row.killed_by.clone_from(&entry.killed_by);
+        row.killers.clone_from(&entry.killers);
         row.retried = entry.retried;
         row.duration_ms = entry.duration_ms;
         row.tests_run = entry.tests_run;
@@ -150,6 +156,7 @@ mod tests {
             status: Status::Pending,
             reason: None,
             killed_by: None,
+            killers: Vec::new(),
             retried: false,
             removed_from_schema: false,
             under_cfg: false,
@@ -182,6 +189,7 @@ mod tests {
         let mut done = row("a", Tier::Schema);
         done.status = Status::Killed;
         done.killed_by = Some("t".to_owned());
+        done.killers = vec!["t".to_owned(), "u".to_owned()];
         done.tests_run = 3;
         open(&path).record(&done);
         let journal = open(&path);
@@ -189,6 +197,7 @@ mod tests {
         assert!(journal.restore(&mut restored));
         assert_eq!(restored.status, Status::Killed);
         assert_eq!(restored.killed_by.as_deref(), Some("t"));
+        assert_eq!(restored.killers, ["t", "u"]);
         assert_eq!(restored.tests_run, 3);
         assert!(!journal.restore(&mut row("b", Tier::Schema)));
     }

@@ -96,6 +96,9 @@ pub struct Options {
     pub max_mutants: Option<usize>,
     /// False when a survivor and a timeout get no second run.
     pub retry: bool,
+    /// True when each selected test of a mutant runs to its end, and the report has
+    /// the kill matrix.
+    pub kill_matrix: bool,
     /// False when the doctests stay out.
     pub doctests: bool,
     /// True when the schema operators run through rebuilds, with no schema build.

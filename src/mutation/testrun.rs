@@ -676,12 +676,30 @@ fn parse_doctests(stdout: &str) -> Suite {
 
 /// The first failure of a run that a run with no mutant does not have.
 pub fn new_failure<'a>(suite: &'a Suite, known: &KnownFailures) -> Option<&'a str> {
+    new_failures(suite, known).into_iter().next()
+}
+
+/// Each failure of a run that a run with no mutant does not have, in the order of
+/// the results, each name once.
+pub fn new_failures<'a>(suite: &'a Suite, known: &KnownFailures) -> Vec<&'a str> {
     let mut seen: BTreeMap<&str, u32> = BTreeMap::new();
-    suite.failed.iter().map(String::as_str).find(|name| {
+    let mut found: Vec<&str> = Vec::new();
+    for name in suite.failed.iter().map(String::as_str) {
         let count = seen.entry(name).or_default();
         *count += 1;
-        *count > known.get(*name).copied().unwrap_or(0)
-    })
+        if *count > known.get(name).copied().unwrap_or(0) && !found.contains(&name) {
+            found.push(name);
+        }
+    }
+    found
+}
+
+/// Each new failure of a run but a test that the config of the project ended at
+/// its time limit: such a test failed no assert, so it is no killer.
+pub fn killers<'a>(suite: &'a Suite, known: &KnownFailures) -> Vec<&'a str> {
+    let mut killers = new_failures(suite, known);
+    killers.retain(|name| !suite.timed_out.contains(*name));
+    killers
 }
 
 /// The verdict of one suite with an active mutant, or `None` when each test that
@@ -710,7 +728,11 @@ pub fn classify(
                 "the nextest config of the project ended the test at its time limit",
             ));
         }
-        return Some(Verdict::killed(test.replace('$', " ")));
+        let killers = killers(suite, known)
+            .into_iter()
+            .map(|name| name.replace('$', " "))
+            .collect();
+        return Some(Verdict::killed_by_each(killers));
     }
     if !suite.failed.is_empty() {
         return None;
@@ -1009,6 +1031,26 @@ mod tests {
         let suite = failed_suite(&["old", "p::p$new"]);
         let result = verdict(&Exit::Code(Some(100)), &suite, &["old"]);
         assert_eq!(result, Some(Verdict::killed("p::p new")));
+    }
+
+    #[test]
+    fn each_new_failure_is_a_killer_once_in_the_order_of_its_results() {
+        let suite = failed_suite(&["old", "p::p$a", "p::p$b", "p::p$a"]);
+        let result = verdict(&Exit::Code(Some(100)), &suite, &["old"]);
+        assert_eq!(
+            result,
+            Some(Verdict::killed_by_each(vec![
+                "p::p a".to_owned(),
+                "p::p b".to_owned()
+            ]))
+        );
+        assert_eq!(result.and_then(|v| v.killed_by), Some("p::p a".to_owned()));
+        // A known failure that fails more often than with no mutant is new too.
+        let twice = failed_suite(&["old", "old"]);
+        assert_eq!(
+            verdict(&Exit::Code(Some(100)), &twice, &["old"]),
+            Some(Verdict::killed("old"))
+        );
     }
 
     #[test]

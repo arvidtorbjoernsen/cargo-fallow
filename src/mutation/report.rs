@@ -44,6 +44,10 @@ pub struct MutantRow {
     /// The first test that failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub killed_by: Option<String>,
+    /// Each test that kills the mutant. Only a `--kill-matrix` run fills it: a run
+    /// without the flag stops at the first failure.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub killers: Vec<String>,
     /// True when the mutant got a second run.
     pub retried: bool,
     /// True when the mutant broke the schema and then ran in a rebuild.
@@ -631,6 +635,7 @@ mod tests {
             status,
             reason: None,
             killed_by: None,
+            killers: Vec::new(),
             retried: false,
             removed_from_schema: false,
             under_cfg: false,

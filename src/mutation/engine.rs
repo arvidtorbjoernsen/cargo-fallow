@@ -784,7 +784,7 @@ impl Engine<'_> {
     fn open_journal(&self, cached: &CachedTree) -> Option<Journal> {
         let options = self.options;
         let setup = format!(
-            "{}|{}|{:?}|{}|{}|{}|{}|{:?}|{}|{}",
+            "{}|{}|{:?}|{}|{}|{}|{}|{:?}|{}|{}|{}",
             cached.key,
             options.test_workspace,
             options.tier,
@@ -795,6 +795,7 @@ impl Engine<'_> {
             options.timeout,
             options.memory_limit_mib,
             options.low_memory_percent,
+            options.kill_matrix,
         );
         let path = cached.cache.journal_path(parts_hash(&[&setup]));
         match Journal::open(&path) {
@@ -1652,6 +1653,7 @@ impl Engine<'_> {
                 status: Status::Flaky,
                 reason: Some("the first run failed a test, and the second run passed".to_owned()),
                 killed_by: first.verdict.killed_by.clone(),
+                killers: first.verdict.killers.clone(),
             },
             _ => again.verdict,
         };
@@ -1665,7 +1667,8 @@ impl Engine<'_> {
             label: format!("mutant-{}", run.label),
             mutant: run.mutant,
             limit: self.nextest_limit(setup, run.picked),
-            fail_fast: true,
+            // A kill matrix needs each killer, so each selected test runs to its end.
+            fail_fast: !self.options.kill_matrix,
             jobs: 1,
             exclude: setup.nextest_exclude.clone(),
             only,
@@ -1748,6 +1751,11 @@ impl Engine<'_> {
         row.doctests_run = done.doctests_run;
         row.no_line_data = picked.no_line_data;
         apply_verdict(&mut row, done.verdict);
+        // A run without the flag stops at the first failure, so its list of
+        // killers is not complete.
+        if !self.options.kill_matrix {
+            row.killers.clear();
+        }
         if let Some(journal) = state.journal {
             journal.record(&row);
         }
@@ -1914,6 +1922,7 @@ fn apply_verdict(row: &mut MutantRow, verdict: Verdict) {
     row.status = verdict.status;
     row.reason = verdict.reason;
     row.killed_by = verdict.killed_by;
+    row.killers = verdict.killers;
 }
 
 /// The last lines of a long error text.
