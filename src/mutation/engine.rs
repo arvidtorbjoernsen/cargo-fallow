@@ -33,7 +33,7 @@ use crate::mutation::removal::{
 };
 use crate::mutation::report::{
     Baseline, ErrorSummary, MapSource, MutantRow, RebuildInfo, RemovedMutant, SchemaInfo,
-    SchemaStatus, SelectionInfo, StopReason, WorkspaceTests,
+    SchemaStatus, SelectionInfo, StopReason, WorkspaceTests, exclude,
 };
 use crate::mutation::rewrites::{FileRewrites, Rewrite, apply, render_probe};
 use crate::mutation::run::{Options, file_selected, millis};
@@ -1234,6 +1234,8 @@ impl Engine<'_> {
         rebuild_unread: &BTreeSet<u64>,
         rows: &mut Vec<MutantRow>,
     ) -> (Vec<Job>, Vec<Job>) {
+        let schema_planned = self.without_excluded(schema_planned, rows);
+        let rebuild_planned = self.without_excluded(rebuild_planned, rows);
         let unread_text = "no build reads this code with the default features";
         let (mut schema_jobs, mut rebuild_jobs) = (Vec::new(), Vec::new());
         for mut planned in schema_planned {
@@ -1287,6 +1289,22 @@ impl Engine<'_> {
             }
         }
         (schema_jobs, rebuild_jobs)
+    }
+
+    /// Gives each mutant that `--exclude` names its row, with the status
+    /// `excluded` and no job, and returns the other mutants.
+    fn without_excluded(&self, planned: Vec<Planned>, rows: &mut Vec<MutantRow>) -> Vec<Planned> {
+        planned
+            .into_iter()
+            .filter_map(|mut planned| {
+                if exclude(&self.options.exclude, &mut planned.row) {
+                    rows.push(planned.row);
+                    None
+                } else {
+                    Some(planned)
+                }
+            })
+            .collect()
     }
 
     /// Moves a schema job to the rebuild tier when a test that the schema build broke

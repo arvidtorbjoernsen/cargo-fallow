@@ -36,7 +36,11 @@ impl Engine<'_> {
         let mut rows: Vec<MutantRow> = schema
             .iter()
             .chain(&rebuild)
-            .map(|planned| planned.row.clone())
+            .map(|planned| {
+                let mut row = planned.row.clone();
+                crate::mutation::report::exclude(&self.options.exclude, &mut row);
+                row
+            })
             .collect();
         sort_rows(&mut rows);
         let selector = self.cached_map()?.map(Selector::new);
