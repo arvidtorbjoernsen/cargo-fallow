@@ -488,7 +488,7 @@ enum Context {
 
 /// Reads the enclosing nodes of `node`, and `node` itself.
 fn context_of(node: &SyntaxNode) -> Context {
-    let (mut constant, mut under_cfg) = (false, false);
+    let (mut constant, mut under_cfg, mut closure) = (false, false, false);
     let mut child: Option<SyntaxNode> = None;
     for ancestor in node.ancestors() {
         match attributes_of(&ancestor) {
@@ -496,7 +496,8 @@ fn context_of(node: &SyntaxNode) -> Context {
             AttrClass::Cfg => under_cfg = true,
             AttrClass::Other => {}
         }
-        constant = constant || is_constant_node(&ancestor, child.as_ref());
+        closure = closure || is_closure_body(&ancestor, child.as_ref());
+        constant = constant || (!closure && is_constant_node(&ancestor, child.as_ref()));
         child = Some(ancestor);
     }
     if constant {
@@ -523,16 +524,30 @@ pub fn attr_context(node: &SyntaxNode) -> Option<bool> {
 
 /// True when `node` or an enclosing node is a constant context. The compiler can
 /// evaluate the code there, so a test can see a change that no test process
-/// executes.
+/// executes. The body of a closure is not: the compiler does not call a closure,
+/// also when the closure is in a `const` or a `static`, as in a table of tests.
 pub fn in_constant_context(node: &SyntaxNode) -> bool {
     let mut child: Option<SyntaxNode> = None;
     for ancestor in node.ancestors() {
+        if is_closure_body(&ancestor, child.as_ref()) {
+            return false;
+        }
         if is_constant_node(&ancestor, child.as_ref()) {
             return true;
         }
         child = Some(ancestor);
     }
     false
+}
+
+/// True when `child` is the body of the closure `node`. Code there runs only when
+/// a process calls the closure, so it is no constant context. A `const` closure
+/// can run at compile time, so the walk goes past it to what encloses it.
+fn is_closure_body(node: &SyntaxNode, child: Option<&SyntaxNode>) -> bool {
+    ast::ClosureExpr::cast(node.clone())
+        .filter(|closure| closure.const_token().is_none())
+        .and_then(|closure| closure.body())
+        .is_some_and(|body| Some(body.syntax()) == child)
 }
 
 fn is_constant_node(node: &SyntaxNode, child: Option<&SyntaxNode>) -> bool {
@@ -715,6 +730,27 @@ mod tests {
             "struct G<const B: bool>; type H = G<{ 1 == 2 }>;",
             "struct D<const B: bool = { 1 == 2 }>;",
             "impl X { const C: bool = 1 == 2; }",
+        ] {
+            assert_no_sites(source);
+            assert!(file(source).skipped.const_context > 0, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_closure_body_in_a_constant_context_is_runtime_code() {
+        assert_eq!(
+            found("const F: fn(bool, bool) -> bool = |a, b| a || b;"),
+            vec![("a || b".to_owned(), vec!["&&"])]
+        );
+        assert_eq!(
+            found("static T: &[(&str, fn(u8) -> bool)] = &[(\"x\", |x| { x > 1 })];"),
+            vec![("x > 1".to_owned(), vec![">=", "<="])]
+        );
+        // A constant inside the body, and the code around the closure, stay constant.
+        for source in [
+            "const F: fn() -> bool = || { const C: bool = 1 == 2; C };",
+            "const N: usize = if 1 == 2 { (|| 0)() } else { 1 };",
+            "const F: fn(bool, bool) -> bool = const |a, b| a || b;",
         ] {
             assert_no_sites(source);
             assert!(file(source).skipped.const_context > 0, "{source}");

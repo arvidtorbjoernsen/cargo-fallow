@@ -1190,6 +1190,15 @@ mod tests {
     }
 
     #[test]
+    fn a_closure_body_in_a_constant_gets_a_schema_form() {
+        let source = "const F: fn(u8) -> u8 = |a| a + 1;";
+        let found = found(source);
+        assert_eq!(found.rewrites.len(), 1);
+        assert!(!found.rewrites[0].constant);
+        assert!(found.rewrites[0].schema.is_some());
+    }
+
+    #[test]
     fn a_rebuild_can_mutate_a_constant_context() {
         assert_eq!(
             only_operator("const X: u8 = 1 + 2;", "arithmetic-operator"),
