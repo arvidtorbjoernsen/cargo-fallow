@@ -254,9 +254,9 @@ enum OneTest {
 ///
 /// A child with an empty environment writes its profile under the default name, in
 /// its working folder: the package folder, unless the test sets another. Each run has
-/// the same package folder. So a run that finds such a file is not always the run that
-/// wrote it: the writer is that run or a run that has not ended yet. Each of them is a
-/// suspect, and runs again alone.
+/// the same package folder. A run that finds such a file is not always the run that
+/// wrote it. The writer is that run or a run that has not ended yet. Each of them is
+/// a suspect, and runs again alone.
 ///
 /// Two limits stay. A grandchild that outlives its test and writes its file after the
 /// run looked makes a later run the suspect. A child with another working folder
@@ -321,7 +321,7 @@ pub fn build_map(input: &MapInput<'_>) -> io::Result<Built> {
     for (index, one) in results {
         let (name, baseline_ms) = &input.tests[index];
         let mut one = one?;
-        // No other test runs now, so a second failure is the result of the test, and
+        // No other test runs now. A second failure is the result of the test, and
         // a file with the default name is the file of the test.
         if run_again(&one, suspects.contains(&index), input.jobs) {
             one = run_one(input, &objects, &flight, index, name, *baseline_ms)?;
@@ -674,7 +674,9 @@ mod tests {
     fn a_failed_or_suspect_test_runs_again_only_beside_other_jobs() {
         assert!(run_again(&OneTest::Failed, false, 2));
         assert!(run_again(&OneTest::Unmapped, true, 2));
+        assert!(run_again(&OneTest::Mapped(TestLines::default()), true, 2));
         assert!(!run_again(&OneTest::Unmapped, false, 2));
+        assert!(!run_again(&OneTest::Mapped(TestLines::default()), false, 2));
         assert!(!run_again(&OneTest::Failed, true, 1));
     }
 
