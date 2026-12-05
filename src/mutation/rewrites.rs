@@ -220,18 +220,20 @@ impl Walk<'_> {
         }
     }
 
-    /// Deletes each arm of a match that has a catch-all arm. Without that arm
-    /// a deleted arm does not compile, so the rebuild would only cost time.
+    /// Replaces each guard, in each match: the compiler does not count a guard
+    /// for exhaustiveness, so a constant guard compiles in each match. Deletes
+    /// each arm of a match that has a catch-all arm. Without that arm a deleted
+    /// arm does not compile, so the rebuild would only cost time.
     fn match_arms(&mut self, matched: &ast::MatchExpr, under_cfg: bool) {
         let Some(list) = matched.match_arm_list() else {
             return;
         };
         let arms: Vec<ast::MatchArm> = list.arms().collect();
-        if !arms.iter().any(is_catch_all) {
-            return;
-        }
         for arm in &arms {
             self.match_guard(arm, under_cfg);
+        }
+        if !arms.iter().any(is_catch_all) {
+            return;
         }
         for arm in arms.iter().filter(|arm| !is_catch_all(arm)) {
             let Some(expr) = arm.expr() else {
@@ -882,6 +884,22 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert!(found[0].contains("x if true =>"), "{}", found[0]);
         assert!(found[1].contains("x if false =>"), "{}", found[1]);
+    }
+
+    #[test]
+    fn a_match_guard_gets_each_constant_without_a_catch_all_arm_too() {
+        let source = "fn f(a: Option<u8>) -> u8 { match a { Some(x) if x.is_power_of_two() => 1, Some(_) => 2, None => 3 } }";
+        assert_eq!(
+            only_operator(source, "match-guard"),
+            [
+                source.replace("x.is_power_of_two()", "true"),
+                source.replace("x.is_power_of_two()", "false"),
+            ]
+        );
+        assert!(only_operator(source, "deleted-match-arm").is_empty());
+        let exhaustive =
+            "fn f(a: bool) -> u8 { match a { true if g() => 1, true => 2, false => 3 } }";
+        assert_eq!(only_operator(exhaustive, "match-guard").len(), 2);
     }
 
     fn found(source: &str) -> FileRewrites {
