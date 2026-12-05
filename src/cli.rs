@@ -334,8 +334,8 @@ struct MutantsArgs {
     #[arg(long)]
     no_retry: bool,
     /// Run each selected test of each mutant to its end, and add the kill matrix to
-    /// the report: the tests that kill each mutant, the kills that only one test has,
-    /// and the redundant test candidates. Slower than a run that stops at the first
+    /// the report. The matrix lists the killers of each mutant, the unique kills, and
+    /// the redundant test candidates. This mode is slower than stopping at the first
     /// failure.
     #[arg(long)]
     kill_matrix: bool,

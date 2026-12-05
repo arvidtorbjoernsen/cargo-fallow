@@ -360,11 +360,13 @@ conditions make the matrix incomplete:
 
 - A mutant has the status `timeout`, `runtime_error`, `flaky`, `pending` or
   `excluded`.
-- A mutant is `killed`, but no test has its name.
+- A mutant is `killed`, with no test named.
 - The run held only some of the mutants of the package: `--file`, `--in-diff`
   or one `--tier`.
 - The run stopped early, at `--time-budget` or because of low memory.
 - The run used `--no-retry`, so no kill got a second check.
+- The run used `--test-workspace`, so workspace tests ran only on mutants that
+  survived the package tests.
 
 The matrix can miss a killer, for example a test that the nextest config
 stopped at its time limit. Such a miss can only remove a candidate. It cannot

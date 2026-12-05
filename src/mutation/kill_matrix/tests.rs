@@ -7,6 +7,7 @@ const WHOLE: Scope = Scope {
     tier: TierChoice::All,
     stopped_by: None,
     retry: true,
+    test_workspace: false,
 };
 
 fn with(id: &str, status: Status) -> MutantRow {
@@ -83,14 +84,24 @@ fn equal_kill_sets_make_both_tests_candidates() {
 
 #[test]
 fn an_undecided_mutant_or_an_unnamed_kill_withholds_the_candidates() {
-    for (status, words) in UNDECIDED {
-        let rows = [killed("m1", &["a", "b"]), with("m2", status)];
-        let matrix = of(&rows, &[], WHOLE);
+    for (status, singular, plural) in UNDECIDED {
+        let one = [killed("m1", &["a", "b"]), with("m2", status)];
+        let matrix = of(&one, &[], WHOLE);
         assert_eq!(matrix.status, MatrixStatus::Incomplete, "{status:?}");
-        assert_eq!(matrix.reasons, [format!("1 mutant {words}")]);
+        assert_eq!(matrix.reasons, [format!("1 mutant {singular}")]);
         assert!(matrix.candidates.is_empty());
         // The kills stay readable.
         assert_eq!(matrix.tests.len(), 2);
+
+        let two = [
+            killed("m1", &["a", "b"]),
+            with("m2", status),
+            with("m3", status),
+        ];
+        let matrix = of(&two, &[], WHOLE);
+        assert_eq!(matrix.status, MatrixStatus::Incomplete, "{status:?}");
+        assert_eq!(matrix.reasons, [format!("2 mutants {plural}")]);
+        assert!(matrix.candidates.is_empty());
     }
     let rows = [
         killed("m1", &["a", "b"]),
@@ -111,7 +122,7 @@ fn an_excluded_mutant_makes_the_matrix_incomplete_and_withholds_candidates() {
     ];
     let matrix = of(&one, &[], WHOLE);
     assert_eq!(matrix.status, MatrixStatus::Incomplete);
-    assert_eq!(matrix.reasons, ["1 mutant excluded"]);
+    assert_eq!(matrix.reasons, ["1 mutant was excluded"]);
     assert!(matrix.candidates.is_empty());
     assert_eq!(matrix.tests.len(), 2);
 
@@ -122,7 +133,7 @@ fn an_excluded_mutant_makes_the_matrix_incomplete_and_withholds_candidates() {
     ];
     let matrix = of(&two, &[], WHOLE);
     assert_eq!(matrix.status, MatrixStatus::Incomplete);
-    assert_eq!(matrix.reasons, ["2 mutants excluded"]);
+    assert_eq!(matrix.reasons, ["2 mutants were excluded"]);
     assert!(matrix.candidates.is_empty());
 }
 
@@ -192,6 +203,13 @@ fn a_run_of_part_of_the_package_or_with_no_second_look_withholds_the_candidates(
                 ..WHOLE
             },
             "the kills got no second look (`--no-retry`)",
+        ),
+        (
+            Scope {
+                test_workspace: true,
+                ..WHOLE
+            },
+            "the workspace tests ran only on mutants that survived the package tests",
         ),
     ];
     for (scope, reason) in partial {

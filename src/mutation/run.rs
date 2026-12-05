@@ -270,6 +270,7 @@ impl<'a> Run<'a> {
                 tier: options.tier,
                 stopped_by: stages.stopped_by,
                 retry: options.retry,
+                test_workspace: options.test_workspace,
             };
             crate::mutation::kill_matrix::of(&rows, &stages.selection.mapped_tests, scope)
         });

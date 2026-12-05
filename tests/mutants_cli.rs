@@ -1017,9 +1017,7 @@ fn excluding_each_survivor_passes_the_gate_and_keeps_order() {
     assert_eq!(rows[1]["tier"], "rebuild", "{no_schema}");
 }
 
-#[test]
-fn kill_matrix_records_each_killer_finds_candidates_and_respects_exclude() {
-    let lib = "\
+const KILL_MATRIX_LIB: &str = "\
 pub fn flag(x: bool) -> bool {
     !x
 }
@@ -1044,7 +1042,10 @@ mod tests {
     }
 }
 ";
-    let source = fixture(&[("src/lib.rs", lib)]);
+
+#[test]
+fn kill_matrix_records_each_killer_finds_candidates_and_respects_exclude() {
+    let source = fixture(&[("src/lib.rs", KILL_MATRIX_LIB)]);
     let json_run = mutants(source.path(), &["--kill-matrix", "--format", "json"]);
     assert_eq!(
         json_run.code,
@@ -1054,20 +1055,17 @@ mod tests {
         json_run.stderr
     );
     let report = json_run.json();
-    let matrix = &report["kill_matrix"];
-    assert_eq!(matrix["status"], "complete", "{report}");
-    assert_eq!(matrix["reasons"], Value::Array(Vec::new()), "{report}");
+    assert_eq!(report["kill_matrix"]["status"], "complete", "{report}");
+    assert_eq!(report["kill_matrix"]["reasons"], Value::Array(Vec::new()));
     assert_eq!(
-        matrix["candidates"],
-        serde_json::json!(["fixture::fixture tests::covers_flag_only"]),
-        "{report}"
+        report["kill_matrix"]["candidates"],
+        serde_json::json!(["fixture::fixture tests::covers_flag_only"])
     );
-    let flag_row = report["mutants"]
-        .as_array()
-        .expect("the mutants")
+    let rows = report["mutants"].as_array().expect("the mutants");
+    let flag_row = rows
         .iter()
         .find(|row| row["line"] == 2)
-        .expect("the flag mutant");
+        .expect("flag mutant");
     let mut killers: Vec<&str> = flag_row["killers"]
         .as_array()
         .expect("killers")
@@ -1080,43 +1078,31 @@ mod tests {
         [
             "fixture::fixture tests::covers_both",
             "fixture::fixture tests::covers_flag_only",
-        ],
-        "{report}"
+        ]
     );
 
     let human = mutants(source.path(), &["--kill-matrix", "--format", "human"]);
     assert_eq!(human.code, Some(0), "{}\n{}", human.stdout, human.stderr);
-    assert!(
-        human
-            .stdout
-            .contains("Kill matrix (complete): 2 tests with kills, 1 with a unique kill"),
-        "{}",
-        human.stdout
-    );
-    assert!(
-        human.stdout.contains("Redundant test candidates (1):"),
-        "{}",
-        human.stdout
-    );
-    assert!(
-        human
-            .stdout
-            .contains("  fixture::fixture tests::covers_flag_only\n"),
-        "{}",
-        human.stdout
-    );
+    for needle in [
+        "Kill matrix (complete): 2 tests with kills, 1 with a unique kill",
+        "Redundant test candidates (1):",
+        "  fixture::fixture tests::covers_flag_only\n",
+    ] {
+        assert!(
+            human.stdout.contains(needle),
+            "missing `{needle}`:\n{}",
+            human.stdout
+        );
+    }
 
-    let other_id = report["mutants"]
-        .as_array()
-        .expect("the mutants")
+    let other_id = rows
         .iter()
         .find(|row| row["line"] == 6)
         .and_then(|row| row["id"].as_str())
-        .expect("the other mutant")
-        .to_owned();
+        .expect("other mutant");
     let excluded = mutants(
         source.path(),
-        &["--kill-matrix", "--exclude", &other_id, "--format", "json"],
+        &["--kill-matrix", "--exclude", other_id, "--format", "json"],
     );
     assert_eq!(
         excluded.code,
@@ -1125,17 +1111,11 @@ mod tests {
         excluded.stdout,
         excluded.stderr
     );
-    let excluded_report = excluded.json();
-    let excluded_matrix = &excluded_report["kill_matrix"];
-    assert_eq!(excluded_matrix["status"], "incomplete", "{excluded_report}");
+    let excluded_matrix = &excluded.json()["kill_matrix"];
+    assert_eq!(excluded_matrix["status"], "incomplete");
     assert_eq!(
         excluded_matrix["reasons"],
-        serde_json::json!(["1 mutant excluded"]),
-        "{excluded_report}"
+        serde_json::json!(["1 mutant was excluded"])
     );
-    assert_eq!(
-        excluded_matrix["candidates"],
-        Value::Array(Vec::new()),
-        "{excluded_report}"
-    );
+    assert_eq!(excluded_matrix["candidates"], Value::Array(Vec::new()));
 }

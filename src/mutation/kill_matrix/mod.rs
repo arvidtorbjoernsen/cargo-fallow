@@ -1,26 +1,24 @@
-//! The kill matrix of a `--kill-matrix` run: which tests kill which mutant, the
-//! kills that only one test has, and the tests whose kills other tests also have.
+//! The kill matrix of a `--kill-matrix` run. It maps each test to the mutants
+//! that it kills and finds redundant test candidates.
 //!
-//! A run with `--kill-matrix` runs each selected test of a mutant to its end, so a
-//! killed mutant names each test that kills it. From these rows each test gets its
-//! kills, and a kill is unique when no other test kills that mutant. A test with
-//! kills and no unique kill is a redundant test candidate: other tests kill each of
-//! its mutants, one by one or together.
+//! With `--kill-matrix`, each selected test of a mutant runs to its end. Each
+//! killed mutant then names every test that kills it. A kill is unique when no
+//! other test kills that mutant. A test with kills and no unique kill is a
+//! redundant test candidate.
 //!
-//! A candidate needs complete evidence. A mutant that timed out, that a runner or
-//! the guard ended, that two runs disagree on, that did not run, or that
-//! `--exclude` excluded has no complete list of killers. A run of part of the
-//! package (`--file`, `--in-diff`, one tier) or a run that stopped early can miss
-//! the unique kill of a test, and a kill with no second look (`--no-retry`) can
-//! name a test that failed for another reason.
-//! Then the matrix is `incomplete`, and it gives no candidate. A killer that the
-//! matrix misses (a test at its time limit, a test the baseline excluded) makes a
-//! candidate less likely, never more. Equal kill sets make both tests candidates,
-//! so the removal of both can remove the last test of their mutants. A candidate is
-//! evidence for a review, not a verdict.
+//! A candidate requires complete evidence. A mutant has no complete list of
+//! killers when it times out, hits a runtime error, is flaky, stays pending, or
+//! is excluded by `--exclude`. A partial run (`--file`, `--in-diff`, one tier,
+//! or `--test-workspace`) or an early stop can also miss a unique kill. A run
+//! with `--no-retry` skips the second check of each kill. In all these cases,
+//! the matrix is `incomplete` and gives no candidate.
 //!
-//! Doctests run only for a mutant that no nextest test kills, so the kills of a
-//! doctest are only such mutants.
+//! A missed killer (a test at its time limit, or a test that the baseline
+//! excluded) can only remove a candidate, never add one. Equal kill sets make
+//! both tests candidates, so examine each candidate before removal.
+//!
+//! Doctests run only for a mutant that no nextest test kills. Their kills
+//! include only those mutants.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -69,13 +67,18 @@ pub struct KillMatrix {
     pub candidates: Vec<String>,
 }
 
-/// The statuses with no complete list of killers, and the words of their reason.
-const UNDECIDED: [(Status, &str); 5] = [
-    (Status::Timeout, "timed out"),
-    (Status::RuntimeError, "had a runtime error"),
-    (Status::Flaky, "were flaky"),
-    (Status::Pending, "did not run"),
-    (Status::Excluded, "excluded"),
+/// The statuses with no complete list of killers, with singular and plural
+/// reason text.
+const UNDECIDED: [(Status, &str, &str); 5] = [
+    (Status::Timeout, "timed out", "timed out"),
+    (
+        Status::RuntimeError,
+        "had a runtime error",
+        "had a runtime error",
+    ),
+    (Status::Flaky, "was flaky", "were flaky"),
+    (Status::Pending, "did not run", "did not run"),
+    (Status::Excluded, "was excluded", "were excluded"),
 ];
 
 /// What the run held, as far as the matrix needs it.
@@ -91,6 +94,8 @@ pub struct Scope {
     pub stopped_by: Option<StopReason>,
     /// False with `--no-retry`.
     pub retry: bool,
+    /// True with `--test-workspace`.
+    pub test_workspace: bool,
 }
 
 impl Scope {
@@ -120,6 +125,12 @@ impl Scope {
         if !self.retry {
             reasons.push("the kills got no second look (`--no-retry`)".to_owned());
         }
+        if self.test_workspace {
+            reasons.push(
+                "the workspace tests ran only on mutants that survived the package tests"
+                    .to_owned(),
+            );
+        }
         reasons
     }
 }
@@ -128,9 +139,10 @@ impl Scope {
 /// `$` between the binary and the test as the map writes them.
 pub fn of(rows: &[MutantRow], mapped: &[String], scope: Scope) -> KillMatrix {
     let mut reasons = scope.reasons();
-    for (status, words) in UNDECIDED {
+    for (status, singular, plural) in UNDECIDED {
         let count = rows.iter().filter(|row| row.status == status).count();
         if count > 0 {
+            let words = if count == 1 { singular } else { plural };
             reasons.push(format!("{count} {} {words}", noun(count)));
         }
     }

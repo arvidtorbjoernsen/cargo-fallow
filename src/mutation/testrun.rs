@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -541,28 +542,63 @@ impl<'a> TestName<'a> {
     }
 }
 
-/// One nextest filter for the tests of `names`, or `None` when a name has no
-/// filter or `alone` says that its test does not pass alone with no mutant.
-pub fn filter_of_each(names: &[String], alone: impl Fn(&str) -> bool) -> Option<String> {
-    let filters: Option<Vec<String>> = names
-        .iter()
-        .map(|name| {
-            Some(name.as_str())
-                .filter(|name| alone(name))
-                .and_then(TestName::parse)
-                .map(|name| name.filter())
-        })
-        .collect();
-    match filters?.as_slice() {
-        [] => None,
-        [one] => Some(one.clone()),
-        each => Some(
-            each.iter()
-                .map(|filter| format!("({filter})"))
-                .collect::<Vec<_>>()
-                .join(" | "),
-        ),
+/// A longer filter does not fit in one command-line argument. Linux allows
+/// 128 KiB per argument and Windows allows 32 KiB for the full command line.
+#[cfg(windows)]
+const MAX_FILTER_BYTES: usize = 24 * 1024;
+#[cfg(not(windows))]
+const MAX_FILTER_BYTES: usize = 96 * 1024;
+
+/// The filter that selects `names`, grouped by binary. Returns `None` when a
+/// name cannot form a filter or the filter exceeds the argument size limit.
+pub fn only_filter<'a>(names: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut by_binary: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for name in names {
+        let parsed = TestName::parse(name)?;
+        by_binary
+            .entry(parsed.binary_filter())
+            .or_default()
+            .insert(parsed.test);
     }
+    let mut out = String::new();
+    for (binary, tests) in by_binary {
+        if !out.is_empty() {
+            out.push_str(" | ");
+        }
+        // A write to a `String` cannot fail.
+        let _ = write!(out, "({binary} & (");
+        let mut first = true;
+        for test in tests {
+            if !first {
+                out.push_str(" | ");
+            }
+            first = false;
+            let _ = write!(out, "test(={})", escape_filter(test));
+            if out.len() > MAX_FILTER_BYTES {
+                return None;
+            }
+        }
+        out.push_str("))");
+        if out.len() > MAX_FILTER_BYTES {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// One nextest filter for `names`. Returns `None` when the list is empty, a
+/// name cannot form a filter, the filter exceeds the argument limit, or
+/// `alone` reports that a test does not pass alone with no mutant.
+pub fn filter_of_each(names: &[String], alone: impl Fn(&str) -> bool) -> Option<String> {
+    if names.is_empty() || !names.iter().all(|name| alone(name)) {
+        return None;
+    }
+    if let [one] = names {
+        return TestName::parse(one)
+            .map(|name| name.filter())
+            .filter(|filter| filter.len() <= MAX_FILTER_BYTES);
+    }
+    only_filter(names.iter().map(String::as_str))
 }
 
 /// Escapes a text for a filter of nextest.
@@ -1164,20 +1200,25 @@ mod tests {
     #[test]
     fn a_filter_of_each_killer_needs_each_killer_to_pass_alone() {
         let names = ["p::b$one".to_owned(), "p::b$two".to_owned()];
-        let each = filter_of_each(&names, |_| true).unwrap_or_default();
-        let one = |name: &str| TestName::parse(name).map_or_default(|n| n.filter());
+        let each = filter_of_each(&names, |_| true);
         assert_eq!(
-            each,
-            format!("({}) | ({})", one("p::b$one"), one("p::b$two"))
+            each.as_deref(),
+            Some("(package(=p) & binary(=b) & (test(=one) | test(=two)))")
         );
+        let one = |name: &str| TestName::parse(name).map_or_default(|n| n.filter());
         let first = filter_of_each(&names[..1], |_| true);
         assert_eq!(
             first,
             Some(one("p::b$one")),
-            "one killer keeps the filter of upstream"
+            "one killer uses its plain filter without outer parentheses"
         );
         assert_eq!(filter_of_each(&names, |name| name.ends_with("one")), None);
         assert_eq!(filter_of_each(&["a doctest".to_owned()], |_| true), None);
         assert_eq!(filter_of_each(&[], |_| true), None);
+
+        let many: Vec<String> = (0..20_000)
+            .map(|n| format!("p::b$test_number_{n}"))
+            .collect();
+        assert_eq!(filter_of_each(&many, |_| true), None);
     }
 }

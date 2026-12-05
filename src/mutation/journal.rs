@@ -13,7 +13,8 @@ use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
-use crate::mutation::cache::{Cache, parts_hash};
+use crate::mutation::cache::parts_hash;
+use crate::mutation::engine::CachedTree;
 use crate::mutation::report::MutantRow;
 use crate::mutation::run::Options;
 use crate::mutation::status::{Status, Tier};
@@ -95,8 +96,9 @@ pub fn key(tree_key: u64, options: &Options) -> u64 {
 impl Journal {
     /// Opens the journal of this source and these options. A journal that does not
     /// open only costs time after a stop, so the run continues without it.
-    pub fn open_for(cache: &Cache, tree_key: u64, options: &Options) -> Option<Self> {
-        let path = cache.journal_path(key(tree_key, options));
+    pub fn open_for(cached: Option<&CachedTree>, options: &Options) -> Option<Self> {
+        let cached = cached?;
+        let path = cached.cache.journal_path(key(cached.key, options));
         match Self::open(&path) {
             Ok(journal) => Some(journal),
             Err(err) => {

@@ -356,9 +356,7 @@ impl Engine<'_> {
             &mut schema.info,
         );
         let has_test = clean.nextest.pass + clean.doc.pass > 0;
-        let journal = cached
-            .as_ref()
-            .and_then(|cached| Journal::open_for(&cached.cache, cached.key, self.options));
+        let journal = Journal::open_for(cached.as_ref(), self.options);
         let tiers = (schema_setup.as_ref(), &clean_setup);
         let state = RunState {
             selector: selector.as_ref(),
