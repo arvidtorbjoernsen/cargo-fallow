@@ -10,6 +10,7 @@ use fallow_report_protocol::exit_code::{EXIT_INVALID_INPUT, EXIT_OK};
 
 use crate::error::{CliError, ErrorCode};
 use crate::mutation::guard::{DEFAULT_LIMIT_MIB, DEFAULT_LOW_PERCENT};
+use crate::mutation::kill_matrix::proposal::Weight;
 use crate::mutation::run::{TierChoice, safe_jobs};
 
 /// The name that Cargo passes as the first argument to a subcommand binary.
@@ -346,6 +347,15 @@ struct MutantsArgs {
     /// with kills.
     #[arg(long, value_name = "TEST", requires = "matrix")]
     keep: Vec<String>,
+    /// With `--kill-matrix` or `--from-report`: what the removal proposal weighs.
+    /// `count` keeps first the test that kills the most mutants that no kept test
+    /// kills; `time` the test that kills the most of them per millisecond of its
+    /// baseline time, so a slow test whose kills faster tests have is the one to
+    /// remove. `time` needs the time of each test that it weighs: pin a doctest
+    /// with `--keep`. Without the flag a run weighs by `count`, and `--from-report`
+    /// by the weight of the saved proposal.
+    #[arg(long, value_enum, requires = "matrix")]
+    weight: Option<Weight>,
     /// Read the JSON report of a `--kill-matrix` run, work out its removal proposal
     /// again with the `--keep` values, and print the kill matrix as a run does, or
     /// the report with `--format json`. This reads no workspace, compiles nothing
@@ -421,6 +431,7 @@ impl From<MutantsArgs> for crate::mutation::run::Options {
             retry: !args.no_retry,
             kill_matrix: args.kill_matrix,
             keep: args.keep,
+            weight: args.weight,
             from_report: args.from_report,
             doctests: !args.no_doctests,
             no_schema: args.no_schema,
@@ -843,8 +854,29 @@ mod tests {
         };
         assert_eq!(options.from_report, Some(PathBuf::from("r.json")));
         assert_eq!(options.keep, ["x"]);
+        assert_eq!(options.weight, None);
+        for (args, weight) in [
+            (&["mutants"][..], None),
+            (
+                &["mutants", "--kill-matrix", "--weight", "time"],
+                Some(Weight::Time),
+            ),
+            (
+                &["mutants", "--from-report", "r.json", "--weight", "count"],
+                Some(Weight::Count),
+            ),
+        ] {
+            let mut full = vec!["cargo-fallow"];
+            full.extend_from_slice(args);
+            let Parsed::Mutants(options) = parse(&os(&full)) else {
+                panic!("{args:?} are valid");
+            };
+            assert_eq!(options.weight, weight, "{args:?}");
+        }
         for invalid in [
             &["--keep", "x"][..],
+            &["--weight", "time"],
+            &["--kill-matrix", "--weight", "speed"],
             &["--from-report", "r.json", "--kill-matrix"],
             &["--from-report", "r.json", "--list"],
             &["--from-report", "r.json", "--exclude", "0123456789abcdef"],

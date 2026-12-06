@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::human::{gate_line, plural};
 use super::sarif::{document, level, rule_description};
 use crate::gates::RustGateName;
-use crate::mutation::kill_matrix::proposal::Proposal;
+use crate::mutation::kill_matrix::proposal::{Proposal, Weight};
 use crate::mutation::kill_matrix::replay::Replay;
 use crate::mutation::kill_matrix::{KillMatrix, MatrixStatus};
 use crate::mutation::report::{
@@ -197,13 +197,17 @@ pub fn replay_human(replay: &Replay) -> String {
 /// that kill its mutants, and the `--keep` values that match no test.
 fn proposal_lines(out: &mut String, matrix: &KillMatrix, proposal: &Proposal) {
     if !proposal.remove.is_empty() {
+        let weight = match proposal.weight {
+            Weight::Count => "",
+            Weight::Time => " by time",
+        };
         let times = match (proposal.keep_ms, proposal.remove_ms) {
             (Some(keep), Some(remove)) => format!("; {keep} ms kept, {remove} ms removed"),
             _ => String::new(),
         };
         let _ = writeln!(
             out,
-            "Removal proposal ({} to remove together, {} to keep{times}): the kept tests kill each mutant that the removed tests kill. Review each one.",
+            "Removal proposal{weight} ({} to remove together, {} to keep{times}): the kept tests kill each mutant that the removed tests kill. Review each one.",
             proposal.remove.len(),
             proposal.keep.len()
         );
@@ -530,6 +534,7 @@ mod tests {
                     },
                 ],
                 unmatched_pins: vec!["zz".to_owned()],
+                weight: Weight::Count,
                 keep_ms: None,
                 remove_ms: None,
             }),
@@ -546,6 +551,7 @@ mod tests {
     fn a_proposal_with_times_names_them() {
         let with_times = KillMatrix {
             proposal: Some(Proposal {
+                weight: Weight::Time,
                 keep: vec!["p::b c".to_owned()],
                 remove: vec![Removal {
                     test: "p::b a".to_owned(),
@@ -560,7 +566,7 @@ mod tests {
         let mut out = String::new();
         kill_matrix_lines(&mut out, &with_times);
         assert!(out.contains(
-            "Removal proposal (1 to remove together, 1 to keep; 3 ms kept, 900 ms removed): "
+            "Removal proposal by time (1 to remove together, 1 to keep; 3 ms kept, 900 ms removed): "
         ));
     }
 }

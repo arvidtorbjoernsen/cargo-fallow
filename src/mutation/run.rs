@@ -102,6 +102,9 @@ pub struct Options {
     /// With `kill_matrix`: the tests that the removal proposal keeps, by a part of
     /// their name.
     pub keep: Vec<String>,
+    /// With `kill_matrix` or `from_report`: what the removal proposal weighs. A run
+    /// weighs by `count` without it, a replay by the saved proposal's weight.
+    pub weight: Option<crate::mutation::kill_matrix::proposal::Weight>,
     /// The saved report of `--from-report`: its proposal again, with no run.
     pub from_report: Option<PathBuf>,
     /// False when the doctests stay out.
@@ -293,10 +296,7 @@ impl<'a> Run<'a> {
             // report: its replay with a pin, or by count, gives the proposal.
             matrix
                 .clone()
-                .with_proposal(
-                    &options.keep,
-                    crate::mutation::kill_matrix::proposal::Weight::Count,
-                )
+                .with_proposal(&options.keep, options.weight.unwrap_or_default())
                 .unwrap_or_else(|err| {
                     crate::render::warn(&format!(
                         "no removal proposal: {err}. The report keeps the kill matrix for \

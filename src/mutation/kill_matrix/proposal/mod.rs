@@ -21,13 +21,35 @@ use serde::{Deserialize, Serialize};
 use super::MatrixTest;
 
 /// What the cover of the proposal weighs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+    clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum Weight {
     /// The mutants that a test kills and no kept test kills.
+    #[default]
     Count,
     /// Those mutants per millisecond of the baseline time of the test.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the `--weight` flag sets it"))]
     Time,
+}
+
+impl Weight {
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde passes a reference"
+    )]
+    fn is_count(&self) -> bool {
+        *self == Self::Count
+    }
 }
 
 /// One test that the proposal removes.
@@ -42,6 +64,9 @@ pub struct Removal {
 /// The tests to keep and the tests to remove together.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Proposal {
+    /// What the cover weighs. Absent for `count`.
+    #[serde(default, skip_serializing_if = "Weight::is_count")]
+    pub weight: Weight,
     /// The tests with kills that the proposal keeps, sorted by name.
     pub keep: Vec<String>,
     /// The tests with kills that the proposal removes, sorted by name.
@@ -121,6 +146,7 @@ pub fn of(tests: &[MatrixTest], pins: &[String], weight: Weight) -> Result<Propo
             .map(|times| times.iter().sum())
     };
     Ok(Proposal {
+        weight,
         keep: kept.iter().map(|&i| tests[i].test.clone()).collect(),
         remove: removed
             .iter()

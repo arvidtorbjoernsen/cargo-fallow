@@ -303,6 +303,7 @@ mod tests {
             retry: true,
             kill_matrix: false,
             keep: Vec::new(),
+            weight: None,
             from_report: None,
             doctests: true,
             no_schema: false,
