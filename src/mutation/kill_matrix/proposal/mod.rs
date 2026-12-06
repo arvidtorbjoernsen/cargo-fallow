@@ -11,12 +11,12 @@
 
 use std::collections::BTreeSet;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::MatrixTest;
 
 /// One test that the proposal removes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Removal {
     /// The test, as `killed_by` names it.
     pub test: String,
@@ -25,7 +25,7 @@ pub struct Removal {
 }
 
 /// The tests to keep and the tests to remove together.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Proposal {
     /// The tests with kills that the proposal keeps, sorted by name.
     pub keep: Vec<String>,
@@ -99,5 +99,6 @@ pub fn of(tests: &[MatrixTest], pins: &[String]) -> Proposal {
     }
 }
 
+// The replay's tests make their matrix with `test` and `names` of these tests.
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

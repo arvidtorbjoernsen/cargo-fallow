@@ -1,6 +1,6 @@
 use super::*;
 
-fn test(name: &str, kills: &[&str]) -> MatrixTest {
+pub fn test(name: &str, kills: &[&str]) -> MatrixTest {
     MatrixTest {
         test: name.to_owned(),
         kills: kills.iter().map(|id| (*id).to_owned()).collect(),
@@ -15,7 +15,7 @@ fn removal(name: &str, covered_by: &[&str]) -> Removal {
     }
 }
 
-fn names(tests: &[&str]) -> Vec<String> {
+pub fn names(tests: &[&str]) -> Vec<String> {
     tests.iter().map(|test| (*test).to_owned()).collect()
 }
 

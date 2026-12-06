@@ -29,7 +29,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::mutation::coverage::CoverageMap;
 use crate::mutation::files::CrateFile;
@@ -39,11 +39,12 @@ use crate::mutation::run::TierChoice;
 use crate::mutation::status::Status;
 
 pub mod proposal;
+pub mod replay;
 
 use proposal::Proposal;
 
 /// Whether the matrix has the evidence for candidates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MatrixStatus {
     /// Each mutant that ran has a complete list of killers.
@@ -54,7 +55,7 @@ pub enum MatrixStatus {
 }
 
 /// The kills of one test.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MatrixTest {
     /// The test, as `killed_by` names it.
     pub test: String,
@@ -65,7 +66,7 @@ pub struct MatrixTest {
 }
 
 /// The kill matrix of a run.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct KillMatrix {
     /// Whether the matrix has the evidence for candidates.
     pub status: MatrixStatus,
