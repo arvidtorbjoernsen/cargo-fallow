@@ -6,6 +6,9 @@
 //! report holds each of them. So the saved report with
 //! the pins of its run gives the proposal of its run. The candidates, the unique
 //! kills and the status do not depend on a pin, and they stay as the run gave them.
+//! The weight is the saved proposal's unless `--weight` gives another. `--weight
+//! time` reads each test's baseline time; a report of a run before the times has
+//! none, and it is refused rather than weighed by a guess.
 
 use serde_json::Value;
 
@@ -21,12 +24,14 @@ pub struct Replay {
     pub matrix: KillMatrix,
 }
 
-/// The report in `text` with the proposal that keeps the tests `pins` names.
+/// The report in `text` with the proposal that keeps the tests `pins` names, by
+/// `weight`, else by the weight of the saved proposal (`count` when it has none).
 ///
 /// # Errors
 ///
-/// The words of the problem when `text` is no JSON object or has no kill matrix.
-pub fn replay(text: &str, pins: &[String]) -> Result<Replay, String> {
+/// The words of the problem when `text` is no JSON object or has no kill matrix,
+/// or when `weight` is `time` and a weighed test has no time.
+pub fn replay(text: &str, pins: &[String], weight: Option<Weight>) -> Result<Replay, String> {
     let mut report: Value =
         serde_json::from_str(text).map_err(|err| format!("the report is no JSON: {err}"))?;
     let saved = report
@@ -34,8 +39,11 @@ pub fn replay(text: &str, pins: &[String]) -> Result<Replay, String> {
         .filter(|matrix| !matrix.is_null())
         .ok_or("the report has no kill matrix: its run had no `--kill-matrix`")?;
     let matrix = serde_json::from_value::<KillMatrix>(saved.take())
-        .map_err(|err| format!("cannot read the kill matrix of the report: {err}"))?
-        .with_proposal(pins, Weight::Count)?;
+        .map_err(|err| format!("cannot read the kill matrix of the report: {err}"))?;
+    let weight = weight
+        .or_else(|| matrix.proposal.as_ref().map(|proposal| proposal.weight))
+        .unwrap_or_default();
+    let matrix = matrix.with_proposal(pins, weight)?;
     *saved = serde_json::to_value(&matrix).map_err(|err| err.to_string())?;
     Ok(Replay { report, matrix })
 }
@@ -81,7 +89,8 @@ mod tests {
                 .with_proposal(&names(run_pins), Weight::Count)
                 .expect("the matrix gets a proposal");
             let report = saved(&run);
-            let replay = replay(&report.to_string(), &names(run_pins)).expect("the report replays");
+            let replay =
+                replay(&report.to_string(), &names(run_pins), None).expect("the report replays");
             assert_eq!(replay.matrix, run);
             assert_eq!(replay.report, report);
         }
@@ -100,7 +109,7 @@ mod tests {
             names(&["p a", "p c"])
         );
         let pinned =
-            replay(&saved(&run).to_string(), &names(&["p b"])).expect("the report replays");
+            replay(&saved(&run).to_string(), &names(&["p b"]), None).expect("the report replays");
         let proposal = pinned
             .matrix
             .proposal
@@ -112,8 +121,49 @@ mod tests {
             json!(["p b", "p c"])
         );
         assert_eq!(pinned.matrix.candidates, run.candidates);
-        let unpinned = replay(&pinned.report.to_string(), &[]).expect("the report replays");
+        let unpinned = replay(&pinned.report.to_string(), &[], None).expect("the report replays");
         assert_eq!(unpinned.matrix, run);
+    }
+
+    #[test]
+    fn a_report_with_times_replays_by_time_and_one_without_is_refused() {
+        let old = saved(
+            &matrix()
+                .with_proposal(&[], Weight::Count)
+                .expect("the matrix gets a proposal"),
+        )
+        .to_string();
+        let err = replay(&old, &[], Some(Weight::Time)).expect_err("the report is refused");
+        assert!(
+            err.contains("`--weight time` needs the baseline time"),
+            "{err}"
+        );
+        let mut timed = matrix();
+        for (test, ms) in timed.tests.iter_mut().zip([40, 10, 5]) {
+            test.time_ms = Some(ms);
+        }
+        let run = timed
+            .with_proposal(&[], Weight::Count)
+            .expect("the matrix gets a proposal");
+        let by_time =
+            replay(&saved(&run).to_string(), &[], Some(Weight::Time)).expect("the report replays");
+        // With no `--weight` the report by time replays by time; a weight given wins.
+        let again = replay(&by_time.report.to_string(), &[], None).expect("the report replays");
+        assert_eq!(again.matrix, by_time.matrix);
+        let proposal = by_time.matrix.proposal.expect("the matrix has a proposal");
+        assert_eq!(proposal.keep, names(&["p b", "p c"]));
+        assert_eq!((proposal.keep_ms, proposal.remove_ms), (Some(15), Some(40)));
+        assert_eq!(
+            by_time.report["kill_matrix"]["proposal"]["weight"],
+            json!("time")
+        );
+        assert_eq!(
+            by_time.report["kill_matrix"]["tests"][0]["time_ms"],
+            json!(40)
+        );
+        let back = replay(&by_time.report.to_string(), &[], Some(Weight::Count))
+            .expect("the report replays");
+        assert_eq!(back.matrix, run);
     }
 
     #[test]
@@ -124,8 +174,12 @@ mod tests {
             candidates: Vec::new(),
             ..matrix()
         };
-        let replay =
-            replay(&saved(&incomplete).to_string(), &names(&["p a"])).expect("the report replays");
+        let replay = replay(
+            &saved(&incomplete).to_string(),
+            &names(&["p a"]),
+            Some(Weight::Time),
+        )
+        .expect("the report replays");
         assert_eq!(replay.matrix.proposal, None);
         assert!(replay.report["kill_matrix"].get("proposal").is_none());
     }
@@ -142,7 +196,7 @@ mod tests {
                 "cannot read the kill matrix",
             ),
         ] {
-            let err = replay(text, &[]).expect_err("the report is refused");
+            let err = replay(text, &[], None).expect_err("the report is refused");
             assert!(err.contains(words), "{text}: {err}");
         }
     }

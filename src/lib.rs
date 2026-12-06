@@ -281,10 +281,13 @@ fn replay_report(options: &mutation::run::Options, path: &Path) -> Result<u8, Cl
         )
     };
     let text = std::fs::read_to_string(path).map_err(|err| invalid(err.to_string()))?;
-    let replay = mutation::kill_matrix::replay::replay(&text, &options.keep).map_err(|err| {
-        invalid(err)
-            .with_help("Give the report of `cargo fallow mutants --kill-matrix --format json`.")
-    })?;
+    let replay = mutation::kill_matrix::replay::replay(&text, &options.keep, options.weight)
+        .map_err(|err| {
+            invalid(err).with_help(
+                "Give the report of `cargo fallow mutants --kill-matrix --format json`; \
+                 `--weight time` needs the report of a run that records each test's time.",
+            )
+        })?;
     let text = match options.format {
         cli::Format::Json => to_json(&replay.report)?,
         _ => render::mutants::replay_human(&replay),
