@@ -13,6 +13,8 @@
 //! with `--no-retry` skips the second check of each kill. In all these cases,
 //! the matrix is `incomplete` and gives no candidate.
 //!
+//! The removal proposal picks one set of tests to remove together (`proposal/`).
+//!
 //! A missed killer (a test at its time limit, or a test that the baseline
 //! excluded) can only remove a candidate, never add one. Equal kill sets make
 //! both tests candidates, so examine each candidate before removal.
@@ -35,6 +37,10 @@ use crate::mutation::plan::lines_of;
 use crate::mutation::report::{MutantRow, StopReason};
 use crate::mutation::run::TierChoice;
 use crate::mutation::status::Status;
+
+pub mod proposal;
+
+use proposal::Proposal;
 
 /// Whether the matrix has the evidence for candidates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
@@ -78,6 +84,21 @@ pub struct KillMatrix {
     /// run has no coverage map. A run with `--file` or `--in-diff` counts only
     /// its files.
     pub own_lines: BTreeMap<String, u32>,
+    /// The tests to keep and the tests to remove together. Absent when the matrix is
+    /// incomplete.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<Proposal>,
+}
+
+impl KillMatrix {
+    /// The matrix with its removal proposal, the tests that `pins` names kept. An
+    /// incomplete matrix gets no proposal.
+    #[must_use]
+    pub fn with_proposal(self, pins: &[String]) -> Self {
+        let proposal =
+            (self.status == MatrixStatus::Complete).then(|| proposal::of(&self.tests, pins));
+        Self { proposal, ..self }
+    }
 }
 
 /// The statuses with no complete list of killers, with singular and plural
@@ -216,6 +237,7 @@ pub fn of(rows: &[MutantRow], mapped: &[String], scope: Scope) -> KillMatrix {
         coverage_without_kills: coverage_without_kills.into_iter().collect(),
         candidates,
         own_lines: BTreeMap::new(),
+        proposal: None,
     }
 }
 

@@ -147,6 +147,7 @@ mod tests {
             max_mutants: None,
             retry: true,
             kill_matrix: true,
+            keep: Vec::new(),
             doctests: false,
             no_schema: false,
             selection: true,

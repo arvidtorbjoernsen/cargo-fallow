@@ -99,6 +99,9 @@ pub struct Options {
     /// True when each selected test of a mutant runs to its end, and the report has
     /// the kill matrix.
     pub kill_matrix: bool,
+    /// With `kill_matrix`: the tests that the removal proposal keeps, by a part of
+    /// their name.
+    pub keep: Vec<String>,
     /// False when the doctests stay out.
     pub doctests: bool,
     /// True when the schema operators run through rebuilds, with no schema build.
@@ -276,6 +279,7 @@ impl<'a> Run<'a> {
                 own_lines: stages.selection.own_lines.clone(),
                 ..crate::mutation::kill_matrix::of(&rows, &stages.selection.mapped_tests, scope)
             }
+            .with_proposal(&options.keep)
         });
         Report {
             schema_version: SCHEMA_VERSION,

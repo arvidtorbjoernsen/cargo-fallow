@@ -302,6 +302,7 @@ mod tests {
             max_mutants: None,
             retry: true,
             kill_matrix: false,
+            keep: Vec::new(),
             doctests: true,
             no_schema: false,
             selection: true,

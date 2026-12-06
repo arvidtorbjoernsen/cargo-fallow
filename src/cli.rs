@@ -339,6 +339,11 @@ struct MutantsArgs {
     /// failure.
     #[arg(long)]
     kill_matrix: bool,
+    /// With `--kill-matrix`: keep each test whose name contains this value in the
+    /// removal proposal, for example a test kept for what it specifies. The flag can
+    /// repeat. The report names a value that matches no test with kills.
+    #[arg(long, value_name = "TEST", requires = "kill_matrix")]
+    keep: Vec<String>,
     /// Do not run the doctests for a survivor.
     #[arg(long)]
     no_doctests: bool,
@@ -401,6 +406,7 @@ impl From<MutantsArgs> for crate::mutation::run::Options {
             max_mutants: args.max_mutants,
             retry: !args.no_retry,
             kill_matrix: args.kill_matrix,
+            keep: args.keep,
             doctests: !args.no_doctests,
             no_schema: args.no_schema,
             selection: !args.no_selection,

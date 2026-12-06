@@ -1,0 +1,103 @@
+//! The removal proposal of a complete kill matrix: one set of tests to remove
+//! together, so that the kept tests still kill each killed mutant.
+//!
+//! A candidate has no unique kill, but two candidates with equal kill sets cover
+//! each other: the removal of both removes the last test of their mutants. The
+//! proposal picks the tests to keep instead. The tests that `--keep` names stay
+//! first. Then a greedy set cover adds the test that kills the most mutants that no
+//! kept test kills, until the kept tests kill each mutant, and a last pass removes
+//! a picked test whose kills the other kept tests have. The result is small, not
+//! the smallest set. Each test to remove names the kept tests that kill its mutants.
+
+use std::collections::BTreeSet;
+
+use serde::Serialize;
+
+use super::MatrixTest;
+
+/// One test that the proposal removes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct Removal {
+    /// The test, as `killed_by` names it.
+    pub test: String,
+    /// The kept tests that kill the mutants of this test, sorted by name.
+    pub covered_by: Vec<String>,
+}
+
+/// The tests to keep and the tests to remove together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct Proposal {
+    /// The tests with kills that the proposal keeps, sorted by name.
+    pub keep: Vec<String>,
+    /// The tests with kills that the proposal removes, sorted by name.
+    pub remove: Vec<Removal>,
+    /// The `--keep` values that match no test with kills.
+    pub unmatched_pins: Vec<String>,
+}
+
+/// The proposal for `tests`. A test whose name contains a value of `pins` stays.
+pub fn of(tests: &[MatrixTest], pins: &[String]) -> Proposal {
+    let kills: Vec<BTreeSet<&str>> = tests
+        .iter()
+        .map(|test| test.kills.iter().map(String::as_str).collect())
+        .collect();
+    let pinned: Vec<bool> = tests
+        .iter()
+        .map(|test| pins.iter().any(|pin| test.test.contains(pin.as_str())))
+        .collect();
+    let universe: BTreeSet<&str> = kills.iter().flatten().copied().collect();
+    let mut kept: BTreeSet<usize> = (0..tests.len()).filter(|&i| pinned[i]).collect();
+    let mut covered: BTreeSet<&str> = kept.iter().flat_map(|&i| &kills[i]).copied().collect();
+    while covered != universe {
+        // The first test with the largest gain, so the order of names breaks a tie.
+        let Some(best) = (0..tests.len())
+            .filter(|i| !kept.contains(i))
+            .map(|i| (kills[i].difference(&covered).count(), i))
+            .filter(|&(gain, _)| gain > 0)
+            .max_by_key(|&(gain, i)| (gain, std::cmp::Reverse(i)))
+            .map(|(_, i)| i)
+        else {
+            break;
+        };
+        kept.insert(best);
+        covered.extend(&kills[best]);
+    }
+    // A later pick can make an earlier pick redundant.
+    for i in kept.clone().into_iter().rev() {
+        if pinned[i] {
+            continue;
+        }
+        let others: BTreeSet<&str> = kept
+            .iter()
+            .filter(|&&j| j != i)
+            .flat_map(|&j| &kills[j])
+            .copied()
+            .collect();
+        if kills[i].is_subset(&others) {
+            kept.remove(&i);
+        }
+    }
+    let remove = (0..tests.len())
+        .filter(|i| !kept.contains(i))
+        .map(|i| Removal {
+            test: tests[i].test.clone(),
+            covered_by: kept
+                .iter()
+                .filter(|&&j| !kills[i].is_disjoint(&kills[j]))
+                .map(|&j| tests[j].test.clone())
+                .collect(),
+        })
+        .collect();
+    Proposal {
+        keep: kept.iter().map(|&i| tests[i].test.clone()).collect(),
+        remove,
+        unmatched_pins: pins
+            .iter()
+            .filter(|pin| !tests.iter().any(|test| test.test.contains(pin.as_str())))
+            .cloned()
+            .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests;
