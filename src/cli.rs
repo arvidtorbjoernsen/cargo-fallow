@@ -253,6 +253,7 @@ enum TierArg {
 }
 
 #[derive(Debug, Args)]
+#[command(group(clap::ArgGroup::new("matrix").args(["kill_matrix", "from_report"])))]
 struct MutantsArgs {
     /// Path to the Cargo.toml of the workspace.
     #[arg(long, value_name = "PATH")]
@@ -339,11 +340,24 @@ struct MutantsArgs {
     /// failure.
     #[arg(long)]
     kill_matrix: bool,
-    /// With `--kill-matrix`: keep each test whose name contains this value in the
-    /// removal proposal, for example a test kept for what it specifies. The flag can
-    /// repeat. The report names a value that matches no test with kills.
-    #[arg(long, value_name = "TEST", requires = "kill_matrix")]
+    /// With `--kill-matrix` or `--from-report`: keep each test whose name contains
+    /// this value in the removal proposal, for example a test kept for what it
+    /// specifies. The flag can repeat. The report names a value that matches no test
+    /// with kills.
+    #[arg(long, value_name = "TEST", requires = "matrix")]
     keep: Vec<String>,
+    /// Read the JSON report of a `--kill-matrix` run, work out its removal proposal
+    /// again with the `--keep` values, and print the kill matrix as a run does, or
+    /// the report with `--format json`. This reads no workspace, compiles nothing
+    /// and runs no test, so a new pin needs no new run.
+    #[arg(long, value_name = "PATH", conflicts_with_all = [
+        "manifest_path", "package", "work_dir", "in_diff", "fail_on_survivors", "inspect",
+        "list", "tier", "jobs", "memory_limit_mib", "low_memory_percent", "no_memory_guard",
+        "timeout", "time_budget", "max_mutants", "no_retry", "kill_matrix", "no_doctests",
+        "no_schema", "no_selection", "no_cache", "no_run", "keep_work_dir", "test_workspace",
+        "files", "exclude", "locked", "offline", "frozen",
+    ])]
+    from_report: Option<PathBuf>,
     /// Do not run the doctests for a survivor.
     #[arg(long)]
     no_doctests: bool,
@@ -407,6 +421,7 @@ impl From<MutantsArgs> for crate::mutation::run::Options {
             retry: !args.no_retry,
             kill_matrix: args.kill_matrix,
             keep: args.keep,
+            from_report: args.from_report,
             doctests: !args.no_doctests,
             no_schema: args.no_schema,
             selection: !args.no_selection,
@@ -812,6 +827,38 @@ mod tests {
         assert_eq!(options.format, Format::Sarif);
         assert!(options.quiet);
         assert!(!options.fail_on_parse_error);
+    }
+
+    #[test]
+    fn from_report_takes_the_pins_and_keep_needs_a_matrix() {
+        let Parsed::Mutants(options) = parse(&os(&[
+            "cargo-fallow",
+            "mutants",
+            "--from-report",
+            "r.json",
+            "--keep",
+            "x",
+        ])) else {
+            panic!("the arguments are valid");
+        };
+        assert_eq!(options.from_report, Some(PathBuf::from("r.json")));
+        assert_eq!(options.keep, ["x"]);
+        for invalid in [
+            &["--keep", "x"][..],
+            &["--from-report", "r.json", "--kill-matrix"],
+            &["--from-report", "r.json", "--list"],
+            &["--from-report", "r.json", "--exclude", "0123456789abcdef"],
+            &["--from-report", "r.json", "-p", "other"],
+            &["--from-report", "r.json", "--locked"],
+            &["--from-report", "r.json", "-j", "2"],
+        ] {
+            let mut args = vec!["cargo-fallow", "mutants"];
+            args.extend_from_slice(invalid);
+            assert!(
+                matches!(parse(&os(&args)), Parsed::Exit(EXIT_INVALID_INPUT)),
+                "{invalid:?}"
+            );
+        }
     }
 
     #[test]

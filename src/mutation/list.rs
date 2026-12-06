@@ -148,6 +148,7 @@ mod tests {
             retry: true,
             kill_matrix: true,
             keep: Vec::new(),
+            from_report: None,
             doctests: false,
             no_schema: false,
             selection: true,

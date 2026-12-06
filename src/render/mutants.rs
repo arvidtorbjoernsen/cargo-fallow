@@ -10,6 +10,7 @@ use super::human::{gate_line, plural};
 use super::sarif::{document, level, rule_description};
 use crate::gates::RustGateName;
 use crate::mutation::kill_matrix::proposal::Proposal;
+use crate::mutation::kill_matrix::replay::Replay;
 use crate::mutation::kill_matrix::{KillMatrix, MatrixStatus};
 use crate::mutation::report::{
     CoverageState, InspectReport, MapSource, MutantRow, Report, StopReason, survivor_message,
@@ -171,6 +172,25 @@ fn kill_matrix_lines(out: &mut String, matrix: &KillMatrix) {
     if let Some(proposal) = &matrix.proposal {
         proposal_lines(out, matrix, proposal);
     }
+}
+
+/// The kill matrix of `--from-report`: the line of the package, and the matrix with
+/// the proposal of the pins, as a run gives them.
+pub fn replay_human(replay: &Replay) -> String {
+    let field = |key: &str| {
+        replay
+            .report
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("?")
+    };
+    let mut out = format!(
+        "cargo fallow mutants: {} {}, the kill matrix of a saved report\n",
+        field("package"),
+        field("package_version")
+    );
+    kill_matrix_lines(&mut out, &replay.matrix);
+    out
 }
 
 /// The removal proposal: the tests to remove together, each with the kept tests
@@ -466,6 +486,19 @@ mod tests {
                 "  p::b a (no own line)\n  p::b b (1 own line)\n  p::b c (4 own lines)\n"
             )
         );
+    }
+
+    #[test]
+    fn a_replay_names_the_package_and_gives_the_matrix() {
+        let replay = Replay {
+            report: json!({ "package": "p", "package_version": "0.1.0" }),
+            matrix: matrix(BTreeMap::new()),
+        };
+        let out = replay_human(&replay);
+        assert!(out.starts_with(
+            "cargo fallow mutants: p 0.1.0, the kill matrix of a saved report\n\nKill matrix (complete)"
+        ));
+        assert!(out.ends_with("  p::b a\n  p::b b\n  p::b c\n"));
     }
 
     #[test]

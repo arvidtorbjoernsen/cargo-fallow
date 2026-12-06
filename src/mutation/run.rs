@@ -102,6 +102,8 @@ pub struct Options {
     /// With `kill_matrix`: the tests that the removal proposal keeps, by a part of
     /// their name.
     pub keep: Vec<String>,
+    /// The saved report of `--from-report`: its proposal again, with no run.
+    pub from_report: Option<PathBuf>,
     /// False when the doctests stay out.
     pub doctests: bool,
     /// True when the schema operators run through rebuilds, with no schema build.
