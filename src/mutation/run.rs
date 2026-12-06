@@ -284,12 +284,26 @@ impl<'a> Run<'a> {
                 .as_ref()
                 .or(stages.baseline.schema.as_ref());
             let no_times = BTreeMap::new();
-            crate::mutation::kill_matrix::KillMatrix {
+            let matrix = crate::mutation::kill_matrix::KillMatrix {
                 own_lines: stages.selection.own_lines.clone(),
                 ..crate::mutation::kill_matrix::of(&rows, &stages.selection.mapped_tests, scope)
             }
-            .with_times(baseline.map_or(&no_times, |run| &run.nextest.times))
-            .with_proposal(&options.keep)
+            .with_times(baseline.map_or(&no_times, |run| &run.nextest.times));
+            // The run is done and its journal goes, so a refused weight keeps the
+            // report: its replay with a pin, or by count, gives the proposal.
+            matrix
+                .clone()
+                .with_proposal(
+                    &options.keep,
+                    crate::mutation::kill_matrix::proposal::Weight::Count,
+                )
+                .unwrap_or_else(|err| {
+                    crate::render::warn(&format!(
+                        "no removal proposal: {err}. The report keeps the kill matrix for \
+                         `--from-report`."
+                    ));
+                    matrix
+                })
         });
         Report {
             schema_version: SCHEMA_VERSION,

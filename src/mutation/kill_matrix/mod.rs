@@ -13,7 +13,8 @@
 //! with `--no-retry` skips the second check of each kill. In all these cases,
 //! the matrix is `incomplete` and gives no candidate.
 //!
-//! The removal proposal picks one set of tests to remove together (`proposal/`).
+//! The removal proposal picks one set of tests to remove together (`proposal/`),
+//! by kills or by kills per millisecond of each test's baseline time.
 //!
 //! A missed killer (a test at its time limit, or a test that the baseline
 //! excluded) can only remove a candidate, never add one. Equal kill sets make
@@ -41,7 +42,7 @@ use crate::mutation::status::Status;
 pub mod proposal;
 pub mod replay;
 
-use proposal::Proposal;
+use proposal::{Proposal, Weight};
 
 /// Whether the matrix has the evidence for candidates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -96,13 +97,20 @@ pub struct KillMatrix {
 }
 
 impl KillMatrix {
-    /// The matrix with its removal proposal, the tests that `pins` names kept. An
-    /// incomplete matrix gets no proposal.
-    #[must_use]
-    pub fn with_proposal(self, pins: &[String]) -> Self {
-        let proposal =
-            (self.status == MatrixStatus::Complete).then(|| proposal::of(&self.tests, pins));
-        Self { proposal, ..self }
+    /// The matrix with its removal proposal by `weight`, the tests that `pins`
+    /// names kept. An incomplete matrix gets no proposal.
+    ///
+    /// # Errors
+    ///
+    /// The words of the problem when `weight` is `time` and a weighed test has no
+    /// time.
+    pub fn with_proposal(self, pins: &[String], weight: Weight) -> Result<Self, String> {
+        let proposal = if self.status == MatrixStatus::Complete {
+            Some(proposal::of(&self.tests, pins, weight)?)
+        } else {
+            None
+        };
+        Ok(Self { proposal, ..self })
     }
 
     /// The matrix with the baseline time of each test, from the times of the

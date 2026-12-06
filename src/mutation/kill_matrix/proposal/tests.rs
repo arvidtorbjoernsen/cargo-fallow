@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "a test fails loudly when its setup does not work"
+)]
+
 use super::*;
 
 pub fn test(name: &str, kills: &[&str]) -> MatrixTest {
@@ -14,6 +19,16 @@ fn timed(name: &str, kills: &[&str], ms: u64) -> MatrixTest {
         time_ms: Some(ms),
         ..test(name, kills)
     }
+}
+
+/// The proposal by count, which needs no time.
+fn of(tests: &[MatrixTest], pins: &[String]) -> Proposal {
+    super::of(tests, pins, Weight::Count).expect("the proposal is made")
+}
+
+/// The proposal by time.
+fn by_time(tests: &[MatrixTest], pins: &[String]) -> Result<Proposal, String> {
+    super::of(tests, pins, Weight::Time)
 }
 
 fn removal(name: &str, covered_by: &[&str]) -> Removal {
@@ -101,4 +116,66 @@ fn each_side_has_its_time_when_each_test_has_one() {
     assert_eq!((alone.keep_ms, alone.remove_ms), (Some(5), None));
     let untimed = of(&[test("a", &["m1"])], &[]);
     assert_eq!((untimed.keep_ms, untimed.remove_ms), (None, None));
+}
+
+#[test]
+fn time_keeps_the_fast_tests_and_removes_the_slow_broad_one() {
+    let tests = [
+        timed("e2e", &["m1", "m2", "m3"], 900),
+        timed("u1", &["m1"], 1),
+        timed("u2", &["m2"], 2),
+        timed("u3", &["m3"], 3),
+    ];
+    let count = of(&tests, &[]);
+    assert_eq!(count.keep, names(&["e2e"]));
+    assert_eq!((count.keep_ms, count.remove_ms), (Some(900), Some(6)));
+    let time = by_time(&tests, &[]).expect("the proposal is made");
+    assert_eq!(time.keep, names(&["u1", "u2", "u3"]));
+    assert_eq!(time.remove, vec![removal("e2e", &["u1", "u2", "u3"])]);
+    assert_eq!((time.keep_ms, time.remove_ms), (Some(6), Some(900)));
+}
+
+#[test]
+fn a_tie_by_time_goes_to_the_first_name_and_no_time_is_one_ms() {
+    // 2 kills in 2 ms and 1 kill in 1 ms weigh the same.
+    let tie = [timed("a", &["m1", "m2"], 2), timed("b", &["m1"], 1)];
+    let proposal = by_time(&tie, &[]).expect("the proposal is made");
+    assert_eq!(proposal.keep, names(&["a"]));
+    // 0 ms counts as 1 ms, so `y` and `z` tie.
+    let zero = [timed("y", &["m1"], 1), timed("z", &["m1"], 0)];
+    let proposal = by_time(&zero, &[]).expect("the proposal is made");
+    assert_eq!(proposal.keep, names(&["y"]));
+}
+
+#[test]
+fn the_last_pass_by_time_drops_the_slowest_redundant_pick() {
+    // By time the cover picks b, a, c and d; then a and b each have kills that the
+    // others have, but not both. The slower, a, goes. By count it picks a, c and d.
+    let tests = [
+        timed("a", &["m1", "m4"], 2),
+        timed("b", &["m1", "m3"], 1),
+        timed("c", &["m3", "m5"], 5),
+        timed("d", &["m4", "m6"], 5),
+    ];
+    let time = by_time(&tests, &[]).expect("the proposal is made");
+    assert_eq!(time.keep, names(&["b", "c", "d"]));
+    assert_eq!(time.remove, vec![removal("a", &["b", "d"])]);
+    assert_eq!(time.keep_ms, Some(11));
+    assert_eq!(of(&tests, &[]).keep, names(&["a", "c", "d"]));
+}
+
+#[test]
+fn time_refuses_a_weighed_test_with_no_time() {
+    let tests = [timed("a", &["m1"], 1), test("b", &["m1"])];
+    let err = by_time(&tests, &[]).expect_err("the weight is refused");
+    assert!(
+        err.contains("1 of 2 tests have none (the first: b)"),
+        "{err}"
+    );
+    // A pinned test is not weighed, so it needs no time.
+    let proposal = by_time(&tests, &names(&["b"])).expect("the proposal is made");
+    assert_eq!(proposal.keep, names(&["b"]));
+    assert_eq!((proposal.keep_ms, proposal.remove_ms), (None, Some(1)));
+    // By count no time is needed.
+    assert_eq!(of(&tests, &[]).keep, names(&["a"]));
 }

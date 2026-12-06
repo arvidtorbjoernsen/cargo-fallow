@@ -10,6 +10,7 @@
 use serde_json::Value;
 
 use super::KillMatrix;
+use super::proposal::Weight;
 
 /// A saved report and its kill matrix with the proposal of the pins.
 #[derive(Debug)]
@@ -34,7 +35,7 @@ pub fn replay(text: &str, pins: &[String]) -> Result<Replay, String> {
         .ok_or("the report has no kill matrix: its run had no `--kill-matrix`")?;
     let matrix = serde_json::from_value::<KillMatrix>(saved.take())
         .map_err(|err| format!("cannot read the kill matrix of the report: {err}"))?
-        .with_proposal(pins);
+        .with_proposal(pins, Weight::Count)?;
     *saved = serde_json::to_value(&matrix).map_err(|err| err.to_string())?;
     Ok(Replay { report, matrix })
 }
@@ -76,7 +77,9 @@ mod tests {
     #[test]
     fn the_saved_report_gives_the_proposal_of_its_run() {
         for run_pins in [&[][..], &["p c"][..]] {
-            let run = matrix().with_proposal(&names(run_pins));
+            let run = matrix()
+                .with_proposal(&names(run_pins), Weight::Count)
+                .expect("the matrix gets a proposal");
             let report = saved(&run);
             let replay = replay(&report.to_string(), &names(run_pins)).expect("the report replays");
             assert_eq!(replay.matrix, run);
@@ -86,7 +89,9 @@ mod tests {
 
     #[test]
     fn a_pin_gives_another_proposal_and_a_pinned_run_replays_without_it() {
-        let run = matrix().with_proposal(&[]);
+        let run = matrix()
+            .with_proposal(&[], Weight::Count)
+            .expect("the matrix gets a proposal");
         assert_eq!(
             run.proposal
                 .as_ref()
