@@ -33,6 +33,14 @@ pub struct Proposal {
     pub remove: Vec<Removal>,
     /// The `--keep` values that match no test with kills.
     pub unmatched_pins: Vec<String>,
+    /// The baseline time of the kept tests together, in milliseconds. Absent when
+    /// a kept test has no time, or none is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_ms: Option<u64>,
+    /// The baseline time of the tests to remove together, in milliseconds. Absent
+    /// when a test to remove has no time, or none is removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove_ms: Option<u64>,
 }
 
 /// The proposal for `tests`. A test whose name contains a value of `pins` stays.
@@ -77,25 +85,34 @@ pub fn of(tests: &[MatrixTest], pins: &[String]) -> Proposal {
             kept.remove(&i);
         }
     }
-    let remove = (0..tests.len())
-        .filter(|i| !kept.contains(i))
-        .map(|i| Removal {
-            test: tests[i].test.clone(),
-            covered_by: kept
-                .iter()
-                .filter(|&&j| !kills[i].is_disjoint(&kills[j]))
-                .map(|&j| tests[j].test.clone())
-                .collect(),
-        })
-        .collect();
+    let removed: Vec<usize> = (0..tests.len()).filter(|i| !kept.contains(i)).collect();
+    // An empty side has no time, so the proposal of a report with no time gains no field.
+    let total = |picked: &mut dyn Iterator<Item = &usize>| {
+        let times: Option<Vec<u64>> = picked.map(|&i| tests[i].time_ms).collect();
+        times
+            .filter(|times| !times.is_empty())
+            .map(|times| times.iter().sum())
+    };
     Proposal {
         keep: kept.iter().map(|&i| tests[i].test.clone()).collect(),
-        remove,
+        remove: removed
+            .iter()
+            .map(|&i| Removal {
+                test: tests[i].test.clone(),
+                covered_by: kept
+                    .iter()
+                    .filter(|&&j| !kills[i].is_disjoint(&kills[j]))
+                    .map(|&j| tests[j].test.clone())
+                    .collect(),
+            })
+            .collect(),
         unmatched_pins: pins
             .iter()
             .filter(|pin| !tests.iter().any(|test| test.test.contains(pin.as_str())))
             .cloned()
             .collect(),
+        keep_ms: total(&mut kept.iter()),
+        remove_ms: total(&mut removed.iter()),
     }
 }
 

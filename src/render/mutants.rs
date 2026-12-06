@@ -197,9 +197,13 @@ pub fn replay_human(replay: &Replay) -> String {
 /// that kill its mutants, and the `--keep` values that match no test.
 fn proposal_lines(out: &mut String, matrix: &KillMatrix, proposal: &Proposal) {
     if !proposal.remove.is_empty() {
+        let times = match (proposal.keep_ms, proposal.remove_ms) {
+            (Some(keep), Some(remove)) => format!("; {keep} ms kept, {remove} ms removed"),
+            _ => String::new(),
+        };
         let _ = writeln!(
             out,
-            "Removal proposal ({} to remove together, {} to keep): the kept tests kill each mutant that the removed tests kill. Review each one.",
+            "Removal proposal ({} to remove together, {} to keep{times}): the kept tests kill each mutant that the removed tests kill. Review each one.",
             proposal.remove.len(),
             proposal.keep.len()
         );
@@ -526,6 +530,8 @@ mod tests {
                     },
                 ],
                 unmatched_pins: vec!["zz".to_owned()],
+                keep_ms: None,
+                remove_ms: None,
             }),
             ..matrix(own.into())
         };
@@ -533,6 +539,28 @@ mod tests {
         kill_matrix_lines(&mut out, &with_proposal);
         assert!(out.ends_with(
             "Removal proposal (2 to remove together, 1 to keep): the kept tests kill each mutant that the removed tests kill. Review each one.\n  p::b a (no own line), covered by p::b c\n  p::b b (2 own lines), covered by p::b c\n`--keep zz` matches no test with kills\n"
+        ));
+    }
+
+    #[test]
+    fn a_proposal_with_times_names_them() {
+        let with_times = KillMatrix {
+            proposal: Some(Proposal {
+                keep: vec!["p::b c".to_owned()],
+                remove: vec![Removal {
+                    test: "p::b a".to_owned(),
+                    covered_by: vec!["p::b c".to_owned()],
+                }],
+                unmatched_pins: Vec::new(),
+                keep_ms: Some(3),
+                remove_ms: Some(900),
+            }),
+            ..matrix(BTreeMap::new())
+        };
+        let mut out = String::new();
+        kill_matrix_lines(&mut out, &with_times);
+        assert!(out.contains(
+            "Removal proposal (1 to remove together, 1 to keep; 3 ms kept, 900 ms removed): "
         ));
     }
 }

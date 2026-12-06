@@ -5,6 +5,14 @@ pub fn test(name: &str, kills: &[&str]) -> MatrixTest {
         test: name.to_owned(),
         kills: kills.iter().map(|id| (*id).to_owned()).collect(),
         unique_kills: Vec::new(),
+        time_ms: None,
+    }
+}
+
+fn timed(name: &str, kills: &[&str], ms: u64) -> MatrixTest {
+    MatrixTest {
+        time_ms: Some(ms),
+        ..test(name, kills)
     }
 }
 
@@ -75,4 +83,22 @@ fn a_pin_that_matches_no_test_is_named() {
     let proposal = of(&[test("a", &["m1"])], &names(&["a", "zz"]));
     assert_eq!(proposal.keep, names(&["a"]));
     assert_eq!(proposal.unmatched_pins, names(&["zz"]));
+}
+
+#[test]
+fn each_side_has_its_time_when_each_test_has_one() {
+    let tests = [
+        timed("e2e", &["m1", "m2", "m3"], 900),
+        timed("u1", &["m1"], 1),
+        timed("u2", &["m2"], 2),
+        test("u3", &["m3"]),
+    ];
+    let proposal = of(&tests, &[]);
+    assert_eq!(proposal.keep, names(&["e2e"]));
+    assert_eq!((proposal.keep_ms, proposal.remove_ms), (Some(900), None));
+    // An empty side has no time.
+    let alone = of(&[timed("a", &["m1"], 5)], &[]);
+    assert_eq!((alone.keep_ms, alone.remove_ms), (Some(5), None));
+    let untimed = of(&[test("a", &["m1"])], &[]);
+    assert_eq!((untimed.keep_ms, untimed.remove_ms), (None, None));
 }

@@ -63,6 +63,10 @@ pub struct MatrixTest {
     pub kills: Vec<String>,
     /// The ids of the mutants that only this test kills.
     pub unique_kills: Vec<String>,
+    /// The time of the test in the nextest run with no mutant, in milliseconds.
+    /// Absent for a doctest, and in a report of a run before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_ms: Option<u64>,
 }
 
 /// The kill matrix of a run.
@@ -99,6 +103,21 @@ impl KillMatrix {
         let proposal =
             (self.status == MatrixStatus::Complete).then(|| proposal::of(&self.tests, pins));
         Self { proposal, ..self }
+    }
+
+    /// The matrix with the baseline time of each test, from the times of the
+    /// nextest run with no mutant, which names a test `binary$test`. A doctest has
+    /// no time there.
+    #[must_use]
+    pub fn with_times(mut self, times: &BTreeMap<String, u64>) -> Self {
+        let times: BTreeMap<String, u64> = times
+            .iter()
+            .map(|(name, ms)| (name.replace('$', " "), *ms))
+            .collect();
+        for test in &mut self.tests {
+            test.time_ms = times.get(&test.test).copied();
+        }
+        self
     }
 }
 
@@ -210,6 +229,7 @@ pub fn of(rows: &[MutantRow], mapped: &[String], scope: Scope) -> KillMatrix {
                 .filter(|id| killers_of.get(**id) == Some(&1))
                 .map(|id| (*id).to_owned())
                 .collect(),
+            time_ms: None,
         })
         .collect();
     let coverage_without_kills: BTreeSet<String> = mapped

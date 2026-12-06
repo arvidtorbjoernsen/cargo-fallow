@@ -277,10 +277,18 @@ impl<'a> Run<'a> {
                 retry: options.retry,
                 test_workspace: options.test_workspace,
             };
+            // The run with no mutant of the unmodified copy, else of the schema build.
+            let baseline = stages
+                .baseline
+                .clean
+                .as_ref()
+                .or(stages.baseline.schema.as_ref());
+            let no_times = BTreeMap::new();
             crate::mutation::kill_matrix::KillMatrix {
                 own_lines: stages.selection.own_lines.clone(),
                 ..crate::mutation::kill_matrix::of(&rows, &stages.selection.mapped_tests, scope)
             }
+            .with_times(baseline.map_or(&no_times, |run| &run.nextest.times))
             .with_proposal(&options.keep)
         });
         Report {
