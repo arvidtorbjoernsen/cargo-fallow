@@ -371,11 +371,14 @@ candidate before you remove it.
 A candidate can execute lines that no other test executes. If you remove it,
 those lines have no test, and no kill shows this. The lines can have no
 mutant, or no test kills their mutants. `own_lines` gives the number of these
-lines for each test. Only the files with mutants count. Test code does not
-count, for example the body of a test in a `#[cfg(test)]` module. The count
-uses the coverage map, also a map from the cache, and needs no other run. When
-the run has no coverage map, `own_lines` is empty. A run with `--file` or
-`--in-diff` counts only the lines of its files.
+lines for each mapped test. Only the files with mutants count. Test code does
+not count, for example the body of a test in a `#[cfg(test)]` module.
+
+The count uses the coverage map, also a map from the cache, and needs no other
+run. When the run has no coverage map, `own_lines` is empty. Unmapped tests
+and doctests have no coverage data, so they have no entry in `own_lines` and
+do not reduce the count of another test. A run with `--file` or `--in-diff`
+counts only the lines of its files.
 
 The matrix is `incomplete` when it does not have all the killers of each
 mutant. An incomplete matrix gives no candidate, and `reasons` tells why. These
@@ -401,8 +404,8 @@ The flag is part of the journal key. Therefore, a run with the flag and a run
 without the flag do not continue the stopped runs of the other.
 
 The human output gives the matrix after the lists of mutants: its status, the
-number of tests with kills, and each candidate. Each candidate has its number
-of own lines, for example `(no own line)` or `(3 own lines)`.
+number of tests with kills, and each candidate. A candidate with coverage data
+shows its own lines, for example `(no own line)` or `(3 own lines)`.
 
 ## Safety
 

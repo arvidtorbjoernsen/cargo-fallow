@@ -1,5 +1,6 @@
 ### Added
 
-- The kill matrix gives the own lines of each test: the lines that the test
-  executes and no other test executes. Test code does not count. The human
-  output gives the count beside each candidate.
+- `cargo fallow mutants --kill-matrix` adds `own_lines` to `kill_matrix`: the
+  number of lines outside test code that only each test executes. The human
+  output shows the count beside each candidate. Thanks @arvidtorbjoernsen for
+  the contribution.

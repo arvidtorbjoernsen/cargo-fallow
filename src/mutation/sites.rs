@@ -853,6 +853,45 @@ mod tests {
     }
 
     #[test]
+    fn test_code_covers_inner_cfg_test_and_macro_test_attributes() {
+        let whole_file = "#![cfg(test)]\nfn helper() {}\n#[test] fn t() {}\n";
+        let found = file(whole_file);
+        let texts: Vec<&str> = found
+            .test_code
+            .iter()
+            .map(|range| &whole_file[range.clone()])
+            .collect();
+        assert_eq!(texts, [whole_file]);
+
+        let inline = "fn prod() {}\nmod tests {\n    #![cfg(test)]\n    #[tokio::test]\n    async fn t() {}\n}\n";
+        let found = file(inline);
+        let texts: Vec<&str> = found
+            .test_code
+            .iter()
+            .map(|range| &inline[range.clone()])
+            .collect();
+        assert_eq!(
+            texts,
+            ["{\n    #![cfg(test)]\n    #[tokio::test]\n    async fn t() {}\n}"]
+        );
+
+        let attrs = "#[cfg(all(test, unix))] fn a() {}\n#[tokio::test] async fn b() {}\n";
+        let found = file(attrs);
+        let texts: Vec<&str> = found
+            .test_code
+            .iter()
+            .map(|range| &attrs[range.clone()])
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "#[cfg(all(test, unix))] fn a() {}",
+                "#[tokio::test] async fn b() {}",
+            ]
+        );
+    }
+
+    #[test]
     fn cfg_not_test_is_a_site_under_cfg() {
         let found = file("#[cfg(not(test))] fn g() -> bool { 1 == 2 }");
         assert_eq!(found.sites.len(), 1);

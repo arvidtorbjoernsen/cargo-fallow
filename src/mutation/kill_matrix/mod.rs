@@ -73,10 +73,10 @@ pub struct KillMatrix {
     /// The tests with kills and no unique kill, sorted by name. Empty when the
     /// matrix is incomplete.
     pub candidates: Vec<String>,
-    /// The own lines of each test with coverage data, as `killed_by` names it: the
-    /// lines that the test executes and no other test executes, in the files with
-    /// mutants, outside test code. Empty when the run has no coverage map. A run of
-    /// part of the package (`--file`, `--in-diff`) counts only the lines of its files.
+    /// The own lines of each mapped test, named as in `killed_by`. Each count is
+    /// the lines that only this test executes, outside test code. Empty when the
+    /// run has no coverage map. A run with `--file` or `--in-diff` counts only
+    /// its files.
     pub own_lines: BTreeMap<String, u32>,
 }
 
@@ -219,11 +219,14 @@ pub fn of(rows: &[MutantRow], mapped: &[String], scope: Scope) -> KillMatrix {
     }
 }
 
-/// The own lines of each test of `map`, by the name that `killed_by` gives. The
-/// test code of `files` does not count.
-pub fn own_lines(map: &CoverageMap, files: &[CrateFile]) -> BTreeMap<String, u32> {
+/// The own lines of each test of `map`, by the name that `killed_by` gives. Only
+/// the passed `files` count, and their test code does not count.
+pub fn own_lines<'a>(
+    map: &CoverageMap,
+    files: impl IntoIterator<Item = &'a CrateFile>,
+) -> BTreeMap<String, u32> {
     let test_code = files
-        .iter()
+        .into_iter()
         .map(|file| {
             let ranges = file
                 .found

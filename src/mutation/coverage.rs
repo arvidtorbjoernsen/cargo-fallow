@@ -152,12 +152,14 @@ impl CoverageMap {
     }
 
     /// The number of lines that each test executes and no other test executes, by
-    /// the index of the test. A line in `excluded`, by file, does not count. Only the
-    /// files of the map count, so the files with mutants.
-    pub fn own_lines(&self, excluded: &BTreeMap<String, Vec<LineRange>>) -> Vec<u32> {
+    /// the index of the test. Only the files in `files` count. A line in a file's
+    /// excluded ranges does not count.
+    pub fn own_lines(&self, files: &BTreeMap<String, Vec<LineRange>>) -> Vec<u32> {
         let mut own = vec![0_u32; self.tests.len()];
-        for (file, found) in &self.files {
-            let skip = excluded.get(file).map_or(&[][..], Vec::as_slice);
+        for (file, skip) in files {
+            let Some(found) = self.files.get(file) else {
+                continue;
+            };
             for (test, count) in line_tests(found, skip).into_values() {
                 if count == 1
                     && let Some(slot) = own.get_mut(test as usize)
@@ -736,11 +738,16 @@ mod tests {
     #[test]
     fn own_lines_are_the_lines_of_one_test_outside_the_excluded_lines() {
         let mut collector = Collector::default();
-        let lines =
-            |text: &str| OneTest::Mapped(parse_lcov(text, Path::new("/w"), &files(&["a.rs"])));
+        let lines = |text: &str| {
+            OneTest::Mapped(parse_lcov(
+                text,
+                Path::new("/w"),
+                &files(&["a.rs", "other.rs"]),
+            ))
+        };
         collector.add(
             "b$one",
-            lines("SF:/w/a.rs\nDA:1,1\nDA:2,1\nDA:3,1\nDA:4,1\n"),
+            lines("SF:/w/a.rs\nDA:1,1\nDA:2,1\nDA:3,1\nDA:4,1\nSF:/w/other.rs\nDA:1,1\n"),
         );
         collector.add(
             "b$two",
@@ -751,11 +758,18 @@ mod tests {
             lines("SF:/w/a.rs\nDA:1,1\nDA:2,0\nDA:3,0\nDA:4,0\n"),
         );
         let map = collector.finish().map;
-        assert_eq!(map.own_lines(&BTreeMap::new()), [3, 0, 0]);
+        let only_a = [("a.rs".to_owned(), Vec::new())].into();
+        assert_eq!(map.own_lines(&only_a), [3, 0, 0]);
+        let both = [
+            ("a.rs".to_owned(), Vec::new()),
+            ("other.rs".to_owned(), Vec::new()),
+        ]
+        .into();
+        assert_eq!(map.own_lines(&both), [4, 0, 0]);
         let excluded = [("a.rs".to_owned(), vec![(3, 4)])].into();
         assert_eq!(map.own_lines(&excluded), [1, 0, 0]);
         let elsewhere = [("b.rs".to_owned(), vec![(1, 9)])].into();
-        assert_eq!(map.own_lines(&elsewhere), [3, 0, 0]);
+        assert_eq!(map.own_lines(&elsewhere), [0, 0, 0]);
     }
 
     #[test]

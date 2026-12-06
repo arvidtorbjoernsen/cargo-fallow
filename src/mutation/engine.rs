@@ -1863,7 +1863,8 @@ impl Engine<'_> {
             doctests_run: rows.iter().map(|row| row.doctests_run).sum(),
             own_lines: match selector {
                 Some(selector) if self.options.kill_matrix => {
-                    crate::mutation::kill_matrix::own_lines(selector.map(), self.files)
+                    let files = self.files.iter().filter(|f| self.in_narrow_scope(&f.path));
+                    crate::mutation::kill_matrix::own_lines(selector.map(), files)
                 }
                 _ => BTreeMap::new(),
             },
