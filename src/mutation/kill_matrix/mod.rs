@@ -47,10 +47,10 @@ pub mod replay;
 mod undecided;
 
 use proposal::{Proposal, Weight};
-pub use undecided::PER_TEST;
 #[cfg(test)]
 use undecided::UNDECIDED;
 use undecided::noun;
+pub use undecided::{PER_TEST, covering};
 
 /// Whether the matrix has the evidence for candidates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

@@ -844,7 +844,7 @@ impl Engine<'_> {
     }
 
     /// True when the flags of a narrow run keep a mutant in this file.
-    fn in_narrow_scope(&self, path: &str) -> bool {
+    pub(super) fn in_narrow_scope(&self, path: &str) -> bool {
         file_selected(&self.options.files, path)
             && self.changed.is_none_or(|changed| changed.has_file(path))
     }
@@ -1754,7 +1754,8 @@ impl Engine<'_> {
             } else {
                 &[]
             };
-            row.covering = covering(picked.tests.as_deref(), doctests);
+            row.covering =
+                crate::mutation::kill_matrix::covering(picked.tests.as_deref(), doctests);
         }
         if let Some(journal) = state.journal {
             journal.record(&row);
@@ -1775,13 +1776,6 @@ impl Engine<'_> {
 
 /// The reason of a mutant with a verdict from no run.
 const NO_TEST: &str = "no test executes this line";
-/// The tests that ran with a mutant, as the kill matrix names them: the nextest
-/// tests of its filter and `doctests`. `None` when each nextest test ran.
-fn covering(tests: Option<&[String]>, doctests: &[String]) -> Option<Vec<String>> {
-    let nextest = tests?.iter().map(|name| name.replace('$', " "));
-    Some(nextest.chain(doctests.iter().cloned()).collect())
-}
-
 /// The reason of a mutant where only the doctests ran. The doctests have no line
 /// data, so a pass does not show that they execute the mutant.
 const NO_TEST_BUT_DOCTESTS: &str =
@@ -1857,42 +1851,6 @@ fn restore_jobs(
             .collect()
     };
     (keep(schema), keep(rebuild))
-}
-
-impl Engine<'_> {
-    /// The selection part of the report. With `--kill-matrix` it holds the own
-    /// lines of each test of the map.
-    pub(super) fn selection_info(
-        &self,
-        source: MapSource,
-        map_ms: u64,
-        selector: Option<&Selector>,
-        resumed: usize,
-        rows: &[MutantRow],
-    ) -> SelectionInfo {
-        SelectionInfo {
-            enabled: selector.is_some(),
-            map: source,
-            map_ms,
-            tests_mapped: selector.map_or(0, |selector| selector.map().tests.len()),
-            tests_unmapped: selector
-                .map_or_else(Vec::new, |selector| selector.map().unmapped.clone()),
-            tests_fail_alone: selector
-                .map_or_else(Vec::new, |selector| selector.map().fail_alone.clone()),
-            mapped_tests: selector.map_or_else(Vec::new, |selector| selector.map().tests.clone()),
-            mutants_without_line_data: rows.iter().filter(|row| row.no_line_data).count(),
-            resumed,
-            tests_run: rows.iter().map(|row| row.tests_run).sum(),
-            doctests_run: rows.iter().map(|row| row.doctests_run).sum(),
-            own_lines: match selector {
-                Some(selector) if self.options.kill_matrix => {
-                    let files = self.files.iter().filter(|f| self.in_narrow_scope(&f.path));
-                    crate::mutation::kill_matrix::own_lines(selector.map(), files)
-                }
-                _ => BTreeMap::new(),
-            },
-        }
-    }
 }
 
 /// One mutant in one tier.
@@ -2008,17 +1966,6 @@ mod tests {
         assert!(retry_can_change_a_timeout(limit, 2000));
         assert!(retry_can_change_a_timeout(limit, 15_000));
         assert!(!retry_can_change_a_timeout(Duration::ZERO, 0));
-    }
-
-    #[test]
-    fn an_undecided_mutant_covers_its_filter_and_the_doctests() {
-        let doctests = ["src/lib.rs - f".to_owned()];
-        let filter = ["p::b$one".to_owned()];
-        assert_eq!(
-            covering(Some(&filter), &doctests),
-            Some(vec!["p::b one".to_owned(), "src/lib.rs - f".to_owned()])
-        );
-        assert_eq!(covering(None, &doctests), None, "each test ran");
     }
 
     #[test]

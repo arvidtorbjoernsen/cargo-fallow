@@ -12,6 +12,8 @@ use std::io;
 use std::path::Path;
 
 use crate::mutation::coverage::{CoverageMap, LineRange, LineTests};
+use crate::mutation::engine::Engine;
+use crate::mutation::report::{MapSource, MutantRow, SelectionInfo};
 use crate::mutation::testrun::{TestName, only_filter};
 
 /// nextest accepts priorities from -100 to 100.
@@ -136,6 +138,42 @@ fn order_config(tests: &[(String, u64)]) -> String {
         );
     }
     out
+}
+
+impl Engine<'_> {
+    /// The selection part of the report. With `--kill-matrix` it holds the own
+    /// lines of each test of the map.
+    pub(super) fn selection_info(
+        &self,
+        source: MapSource,
+        map_ms: u64,
+        selector: Option<&Selector>,
+        resumed: usize,
+        rows: &[MutantRow],
+    ) -> SelectionInfo {
+        SelectionInfo {
+            enabled: selector.is_some(),
+            map: source,
+            map_ms,
+            tests_mapped: selector.map_or(0, |selector| selector.map().tests.len()),
+            tests_unmapped: selector
+                .map_or_else(Vec::new, |selector| selector.map().unmapped.clone()),
+            tests_fail_alone: selector
+                .map_or_else(Vec::new, |selector| selector.map().fail_alone.clone()),
+            mapped_tests: selector.map_or_else(Vec::new, |selector| selector.map().tests.clone()),
+            mutants_without_line_data: rows.iter().filter(|row| row.no_line_data).count(),
+            resumed,
+            tests_run: rows.iter().map(|row| row.tests_run).sum(),
+            doctests_run: rows.iter().map(|row| row.doctests_run).sum(),
+            own_lines: match selector {
+                Some(selector) if self.options.kill_matrix => {
+                    let files = self.files.iter().filter(|f| self.in_narrow_scope(&f.path));
+                    crate::mutation::kill_matrix::own_lines(selector.map(), files)
+                }
+                _ => BTreeMap::new(),
+            },
+        }
+    }
 }
 
 #[cfg(test)]

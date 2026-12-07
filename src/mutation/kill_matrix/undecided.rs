@@ -73,3 +73,26 @@ fn reason(count: usize, singular: &str, plural: &str) -> String {
 pub const fn noun(count: usize) -> &'static str {
     if count == 1 { "mutant" } else { "mutants" }
 }
+
+/// The tests that ran with a mutant, as the kill matrix names them: the nextest
+/// tests of its filter and `doctests`. `None` when each nextest test ran.
+pub fn covering(tests: Option<&[String]>, doctests: &[String]) -> Option<Vec<String>> {
+    let nextest = tests?.iter().map(|name| name.replace('$', " "));
+    Some(nextest.chain(doctests.iter().cloned()).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_undecided_mutant_covers_its_filter_and_the_doctests() {
+        let doctests = ["src/lib.rs - f".to_owned()];
+        let filter = ["p::b$one".to_owned()];
+        assert_eq!(
+            covering(Some(&filter), &doctests),
+            Some(vec!["p::b one".to_owned(), "src/lib.rs - f".to_owned()])
+        );
+        assert_eq!(covering(None, &doctests), None, "each test ran");
+    }
+}
