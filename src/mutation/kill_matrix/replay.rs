@@ -125,7 +125,7 @@ mod tests {
     use crate::mutation::kill_matrix::MatrixStatus;
     use crate::mutation::kill_matrix::proposal::tests::{names, test};
 
-    fn matrix() -> KillMatrix {
+    fn matrix(inconclusive: &[&str]) -> KillMatrix {
         KillMatrix {
             status: MatrixStatus::Complete,
             reasons: Vec::new(),
@@ -136,8 +136,11 @@ mod tests {
             ],
             coverage_without_kills: vec!["p d".to_owned()],
             candidates: vec!["p a".to_owned(), "p b".to_owned()],
-            undecided: Vec::new(),
-            inconclusive: Vec::new(),
+            undecided: inconclusive
+                .iter()
+                .map(|_| "1 mutant timed out".to_owned())
+                .collect(),
+            inconclusive: inconclusive.iter().map(|test| (*test).to_owned()).collect(),
             own_lines: BTreeMap::from([("p a".to_owned(), 0)]),
             proposal: None,
         }
@@ -149,8 +152,9 @@ mod tests {
 
     #[test]
     fn the_saved_report_gives_the_proposal_of_its_run() {
-        for run_pins in [&[][..], &["p c"][..]] {
-            let run = matrix()
+        // With no inconclusive test the report leaves out `undecided` and `inconclusive`.
+        for (inconclusive, run_pins) in [(&[][..], &[][..]), (&["p b"][..], &["c"][..])] {
+            let run = matrix(inconclusive)
                 .with_proposal(&names(run_pins), Weight::Count)
                 .expect("the matrix gets a proposal");
             let report = saved(&run);
@@ -163,7 +167,7 @@ mod tests {
 
     #[test]
     fn a_pin_gives_another_proposal_and_a_pinned_run_replays_without_it() {
-        let run = matrix()
+        let run = matrix(&[])
             .with_proposal(&[], Weight::Count)
             .expect("the matrix gets a proposal");
         assert_eq!(
@@ -193,7 +197,7 @@ mod tests {
     #[test]
     fn a_report_with_times_replays_by_time_and_one_without_is_refused() {
         let old = saved(
-            &matrix()
+            &matrix(&[])
                 .with_proposal(&[], Weight::Count)
                 .expect("the matrix gets a proposal"),
         )
@@ -203,7 +207,7 @@ mod tests {
             err.contains("`--weight time` needs the baseline time"),
             "{err}"
         );
-        let mut timed = matrix();
+        let mut timed = matrix(&[]);
         for (test, ms) in timed.tests.iter_mut().zip([40, 10, 5]) {
             test.time_ms = Some(ms);
         }
@@ -237,7 +241,7 @@ mod tests {
             status: MatrixStatus::Incomplete,
             reasons: vec!["1 mutant did not run".to_owned()],
             candidates: Vec::new(),
-            ..matrix()
+            ..matrix(&[])
         };
         let replay = replay(
             &saved(&incomplete).to_string(),
@@ -293,7 +297,7 @@ mod tests {
     fn non_object_json_and_non_mutants_reports_are_refused() {
         let other_kind = json!({
             "kind": "deps",
-            "kill_matrix": matrix()
+            "kill_matrix": matrix(&[])
         })
         .to_string();
         let other_kind_no_matrix = json!({ "kind": "deps" }).to_string();
