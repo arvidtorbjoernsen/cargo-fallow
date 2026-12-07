@@ -3709,7 +3709,21 @@
           "items": {
             "type": "string"
           },
-          "description": "The tests with kills and no unique kill, sorted by name. Empty when the\nmatrix is incomplete."
+          "description": "The tests with kills and no unique kill, sorted by name, the inconclusive\ntests left out. Empty when the matrix is incomplete."
+        },
+        "undecided": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The mutants with no complete list of killers whose tests the run knows, in\nwords. Their tests are `inconclusive`. Empty when the matrix is incomplete."
+        },
+        "inconclusive": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The tests that ran with an `undecided` mutant, sorted by name: such a test\ncan hold its only kill, so it is no candidate, and the proposal keeps it.\nEmpty when the matrix is incomplete."
         },
         "own_lines": {
           "type": "object",
