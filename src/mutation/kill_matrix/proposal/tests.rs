@@ -179,3 +179,33 @@ fn time_refuses_a_weighed_test_with_no_time() {
     // By count no time is needed.
     assert_eq!(of(&tests, &[]).keep, names(&["a"]));
 }
+
+#[test]
+fn large_times_saturate_without_overflow() {
+    let tests = [
+        timed("a", &["m1"], u64::MAX),
+        timed("b", &["m2"], u64::MAX),
+        timed("c", &["m1"], u64::MAX),
+        timed("d", &["m2"], u64::MAX),
+    ];
+    let proposal = by_time(&tests, &[]).expect("the proposal is made");
+    assert_eq!(proposal.keep, names(&["a", "b"]));
+    assert_eq!(proposal.keep_ms, Some(u64::MAX));
+    assert_eq!(proposal.remove_ms, Some(u64::MAX));
+}
+
+#[test]
+fn duplicate_unmatched_pins_appear_once_and_empty_pin_pins_nothing() {
+    let tests = [test("a", &["m1"]), test("b", &["m1"])];
+    let proposal = of(&tests, &names(&["zz", "zz", ""]));
+    assert_eq!(proposal.keep, names(&["a"]));
+    assert_eq!(proposal.remove, vec![removal("b", &["a"])]);
+    assert_eq!(proposal.unmatched_pins, names(&["zz"]));
+}
+
+#[test]
+fn unsorted_tests_give_the_same_sorted_proposal() {
+    let sorted = [test("a", &["m1", "m2"]), test("b", &["m1", "m2"])];
+    let reversed = [test("b", &["m1", "m2"]), test("a", &["m1", "m2"])];
+    assert_eq!(of(&reversed, &[]), of(&sorted, &[]));
+}

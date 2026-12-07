@@ -7,4 +7,5 @@
   tests by the mutants that they kill for each millisecond of their time.
 - `cargo fallow mutants --from-report <PATH>` makes the proposal again from the
   JSON report of a `--kill-matrix` run, with other `--keep` or `--weight`
-  values. It compiles nothing and runs no test.
+  values. It compiles nothing and runs no test. Thanks @arvidtorbjoernsen for
+  the contribution.

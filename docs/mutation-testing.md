@@ -455,7 +455,8 @@ gives no proposal.
 `--weight time` needs the time of each test that it weighs. A `--keep` test is
 not weighed. When a weighed test has no time, for example a doctest, the run
 gives a warning, and the report keeps the matrix with no proposal. Then use
-`--from-report` with `--keep` on that test, or with `--weight count`.
+`--from-report` with `--weight time` and `--keep` on that test, or with
+`--weight count`.
 
 `--keep` and `--weight` need `--kill-matrix` or `--from-report`. A `--keep`
 value that matches no test does not stop the run, and `unmatched_pins` gives

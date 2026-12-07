@@ -89,9 +89,10 @@ pub struct KillMatrix {
     /// the lines that only this test executes, outside test code. Empty when the
     /// run has no coverage map. A run with `--file` or `--in-diff` counts only
     /// its files.
+    #[serde(default)]
     pub own_lines: BTreeMap<String, u32>,
     /// The tests to keep and the tests to remove together. Absent when the matrix is
-    /// incomplete.
+    /// incomplete, or when `--weight time` refuses a weighed test with no time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proposal: Option<Proposal>,
 }

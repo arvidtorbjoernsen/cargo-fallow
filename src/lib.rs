@@ -280,7 +280,7 @@ fn replay_report(options: &mutation::run::Options, path: &Path) -> Result<u8, Cl
             format!("{}: {err}", path.display()),
         )
     };
-    let text = std::fs::read_to_string(path).map_err(|err| invalid(err.to_string()))?;
+    let text = mutation::kill_matrix::replay::read_report(path).map_err(invalid)?;
     let replay = mutation::kill_matrix::replay::replay(&text, &options.keep, options.weight)
         .map_err(|err| {
             invalid(err).with_help(

@@ -1,18 +1,18 @@
 //! The removal proposal of a complete kill matrix: one set of tests to remove
-//! together, so that the kept tests still kill each killed mutant.
+//! together so the kept tests still kill each killed mutant.
 //!
-//! A candidate has no unique kill, but two candidates with equal kill sets cover
-//! each other: the removal of both removes the last test of their mutants. The
-//! proposal picks the tests to keep instead. The tests that `--keep` names stay
-//! first. Then a greedy set cover adds the test that kills the most mutants that no
-//! kept test kills, until the kept tests kill each mutant, and a last pass removes
-//! a picked test whose kills the other kept tests have. The result is small, not
-//! the smallest set. Each test to remove names the kept tests that kill its mutants.
+//! Two candidates with equal kill sets cover each other. Removing both removes
+//! the last test of their mutants. The proposal picks the tests to keep instead.
+//! The tests that `--keep` names stay first. Then a greedy set cover adds the
+//! test that kills the most uncovered mutants until the kept tests cover all
+//! killed mutants. A last pass removes each picked test whose kills the other
+//! kept tests cover. The result is small, not always the smallest set. Each
+//! removed test names the kept tests that kill its mutants.
 //!
-//! With `--weight time` the cover adds the test that kills the most of those
-//! mutants per millisecond of its baseline time, as cargo-test-prune's `--weight
-//! time` does, and the last pass tries the slowest picked test first. So a slow
-//! test whose kills faster tests have is the one to remove.
+//! With `--weight time`, the cover adds the test that kills the most uncovered
+//! mutants per millisecond of its baseline time. The last pass checks the
+//! slowest picked test first. A slow test whose kills faster tests cover is then
+//! the one to remove.
 
 use std::collections::BTreeSet;
 
@@ -83,31 +83,35 @@ pub struct Proposal {
     pub remove_ms: Option<u64>,
 }
 
-/// The proposal for `tests`. A test whose name contains a value of `pins` stays.
+/// Makes the proposal for `tests`. Each test whose name contains a value in
+/// `pins` stays.
 ///
 /// # Errors
 ///
-/// The words of the problem when `weight` is `time` and a test that the cover
-/// weighs has no time: a doctest has none, and a report written before the times
-/// has none for each test.
+/// Returns an error when `weight` is `time` and a weighed test has no time.
+/// Doctests and older reports have no baseline time.
 pub fn of(tests: &[MatrixTest], pins: &[String], weight: Weight) -> Result<Proposal, String> {
-    let kills: Vec<BTreeSet<&str>> = tests
+    let mut ordered: Vec<&MatrixTest> = tests.iter().collect();
+    ordered.sort_by(|a, b| a.test.cmp(&b.test));
+    let kills: Vec<BTreeSet<&str>> = ordered
         .iter()
         .map(|test| test.kills.iter().map(String::as_str).collect())
         .collect();
-    let pinned: Vec<bool> = tests
+    let pinned: Vec<bool> = ordered
         .iter()
-        .map(|test| pins.iter().any(|pin| test.test.contains(pin.as_str())))
+        .map(|test| {
+            pins.iter()
+                .any(|pin| !pin.is_empty() && test.test.contains(pin.as_str()))
+        })
         .collect();
-    let cost = costs(tests, &pinned, weight)?;
+    let cost = costs(&ordered, &pinned, weight)?;
     let universe: BTreeSet<&str> = kills.iter().flatten().copied().collect();
-    let mut kept: BTreeSet<usize> = (0..tests.len()).filter(|&i| pinned[i]).collect();
+    let mut kept: BTreeSet<usize> = (0..ordered.len()).filter(|&i| pinned[i]).collect();
     let mut covered: BTreeSet<&str> = kept.iter().flat_map(|&i| &kills[i]).copied().collect();
     while covered != universe {
-        // The largest gain per cost. The first test wins a tie, so the order of
-        // names breaks it.
+        // Pick the largest gain per cost. The first test by name breaks a tie.
         let mut best: Option<(usize, u128)> = None;
-        for i in (0..tests.len()).filter(|i| !kept.contains(i)) {
+        for i in (0..ordered.len()).filter(|i| !kept.contains(i)) {
             let gain = kills[i].difference(&covered).count() as u128;
             if gain > 0 && best.is_none_or(|(b, b_gain)| gain * cost[b] > b_gain * cost[i]) {
                 best = Some((i, gain));
@@ -119,8 +123,8 @@ pub fn of(tests: &[MatrixTest], pins: &[String], weight: Weight) -> Result<Propo
         kept.insert(best);
         covered.extend(&kills[best]);
     }
-    // A later pick can make an earlier pick redundant. The costliest pick is tried
-    // first, and among equal costs the last by name.
+    // A later pick can make an earlier pick redundant. Check the costliest pick
+    // first, and among equal costs check the last by name.
     let mut order: Vec<usize> = kept.iter().copied().collect();
     order.sort_by_key(|&i| std::cmp::Reverse((cost[i], i)));
     for i in order {
@@ -137,33 +141,39 @@ pub fn of(tests: &[MatrixTest], pins: &[String], weight: Weight) -> Result<Propo
             kept.remove(&i);
         }
     }
-    let removed: Vec<usize> = (0..tests.len()).filter(|i| !kept.contains(i)).collect();
-    // An empty side has no time, so the proposal of a report with no time gains no field.
+    let removed: Vec<usize> = (0..ordered.len()).filter(|i| !kept.contains(i)).collect();
+    // An empty side has no time, so a report with no times gains no time field.
     let total = |picked: &mut dyn Iterator<Item = &usize>| {
-        let times: Option<Vec<u64>> = picked.map(|&i| tests[i].time_ms).collect();
+        let times: Option<Vec<u64>> = picked.map(|&i| ordered[i].time_ms).collect();
         times
             .filter(|times| !times.is_empty())
-            .map(|times| times.iter().sum())
+            .map(|times| times.iter().copied().fold(0u64, u64::saturating_add))
     };
+    let mut seen_unmatched = BTreeSet::new();
+    let unmatched_pins = pins
+        .iter()
+        .filter(|pin| {
+            !pin.is_empty()
+                && !ordered.iter().any(|test| test.test.contains(pin.as_str()))
+                && seen_unmatched.insert(pin.as_str())
+        })
+        .cloned()
+        .collect();
     Ok(Proposal {
         weight,
-        keep: kept.iter().map(|&i| tests[i].test.clone()).collect(),
+        keep: kept.iter().map(|&i| ordered[i].test.clone()).collect(),
         remove: removed
             .iter()
             .map(|&i| Removal {
-                test: tests[i].test.clone(),
+                test: ordered[i].test.clone(),
                 covered_by: kept
                     .iter()
                     .filter(|&&j| !kills[i].is_disjoint(&kills[j]))
-                    .map(|&j| tests[j].test.clone())
+                    .map(|&j| ordered[j].test.clone())
                     .collect(),
             })
             .collect(),
-        unmatched_pins: pins
-            .iter()
-            .filter(|pin| !tests.iter().any(|test| test.test.contains(pin.as_str())))
-            .cloned()
-            .collect(),
+        unmatched_pins,
         keep_ms: total(&mut kept.iter()),
         remove_ms: total(&mut removed.iter()),
     })
@@ -171,7 +181,7 @@ pub fn of(tests: &[MatrixTest], pins: &[String], weight: Weight) -> Result<Propo
 
 /// The cost of each test: 1 by count, its time by time (at least 1 ms). A pinned
 /// test is not weighed, so it needs no time.
-fn costs(tests: &[MatrixTest], pinned: &[bool], weight: Weight) -> Result<Vec<u128>, String> {
+fn costs(tests: &[&MatrixTest], pinned: &[bool], weight: Weight) -> Result<Vec<u128>, String> {
     if weight == Weight::Count {
         return Ok(vec![1; tests.len()]);
     }

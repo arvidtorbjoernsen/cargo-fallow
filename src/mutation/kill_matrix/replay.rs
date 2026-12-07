@@ -1,19 +1,55 @@
-//! The removal proposal of a saved report, worked out again with other pins:
-//! `cargo fallow mutants --from-report <json> --keep <test>`. It builds nothing and
-//! runs no test, so a new pin needs no new run.
+//! The removal proposal of a saved report, made again with other pins:
+//! `cargo fallow mutants --from-report <json> --keep <test>`. The command builds
+//! nothing and runs no test, so a new pin needs no new run.
 //!
 //! The proposal reads only the tests of the matrix and their kills, and the
-//! report holds each of them. So the saved report with
-//! the pins of its run gives the proposal of its run. The candidates, the unique
-//! kills and the status do not depend on a pin, and they stay as the run gave them.
-//! The weight is the saved proposal's unless `--weight` gives another. `--weight
-//! time` reads each test's baseline time; a report of a run before the times has
-//! none, and it is refused rather than weighed by a guess.
+//! report holds each of them. The saved report with the pins of its run gives
+//! the proposal of its run. The candidates, unique kills and status do not
+//! depend on pins and stay unchanged. The command uses the saved proposal weight
+//! unless `--weight` gives another. `--weight time` reads each baseline time and
+//! refuses a report that has no times instead of guessing.
+
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
 
 use serde_json::Value;
 
 use super::KillMatrix;
 use super::proposal::Weight;
+use crate::mutation::report::KIND;
+
+/// The largest saved report file that `--from-report` reads (128 MiB).
+const MAX_REPORT_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Reads a saved report file up to [`MAX_REPORT_BYTES`].
+///
+/// # Errors
+///
+/// Returns an error when the file cannot open, exceeds the size limit, fails to
+/// read, or holds invalid UTF-8.
+pub fn read_report(path: &Path) -> Result<String, String> {
+    read_report_with_limit(path, MAX_REPORT_BYTES)
+}
+
+fn read_report_with_limit(path: &Path, limit: u64) -> Result<String, String> {
+    let file = File::open(path).map_err(|err| err.to_string())?;
+    let meta = file.metadata().map_err(|err| err.to_string())?;
+    if meta.is_dir() {
+        return Err("path is a directory".to_owned());
+    }
+    if meta.is_file() && meta.len() > limit {
+        return Err(format!("the report is larger than {limit} bytes"));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| err.to_string())?;
+    if bytes.len() as u64 > limit {
+        return Err(format!("the report is larger than {limit} bytes"));
+    }
+    String::from_utf8(bytes).map_err(|err| format!("the report is not valid UTF-8: {err}"))
+}
 
 /// A saved report and its kill matrix with the proposal of the pins.
 #[derive(Debug)]
@@ -24,16 +60,29 @@ pub struct Replay {
     pub matrix: KillMatrix,
 }
 
-/// The report in `text` with the proposal that keeps the tests `pins` names, by
-/// `weight`, else by the weight of the saved proposal (`count` when it has none).
+/// Makes the proposal for `text` with `pins` and `weight`. Uses the saved
+/// proposal weight when `weight` is `None`, or `count` when no proposal exists.
 ///
 /// # Errors
 ///
-/// The words of the problem when `text` is no JSON object or has no kill matrix,
-/// or when `weight` is `time` and a weighed test has no time.
+/// Returns an error when `text` is not a JSON object, has another report kind,
+/// has no kill matrix, or lacks a baseline time under `Weight::Time`.
 pub fn replay(text: &str, pins: &[String], weight: Option<Weight>) -> Result<Replay, String> {
     let mut report: Value =
         serde_json::from_str(text).map_err(|err| format!("the report is no JSON: {err}"))?;
+    if !report.is_object() {
+        return Err("the report is not a JSON object".to_owned());
+    }
+    if let Some(kind) = report.get("kind")
+        && kind.as_str() != Some(KIND)
+    {
+        return match kind.as_str() {
+            Some(name) => Err(format!(
+                "the report is a `{name}` report, not a `{KIND}` report"
+            )),
+            None => Err(format!("the report is not a `{KIND}` report")),
+        };
+    }
     let saved = report
         .get_mut("kill_matrix")
         .filter(|matrix| !matrix.is_null())
@@ -199,5 +248,66 @@ mod tests {
             let err = replay(text, &[], None).expect_err("the report is refused");
             assert!(err.contains(words), "{text}: {err}");
         }
+    }
+
+    #[test]
+    fn an_older_report_without_own_lines_or_times_replays_by_count() {
+        let older = json!({
+            "kind": "mutants",
+            "package": "p",
+            "kill_matrix": {
+                "status": "complete",
+                "reasons": [],
+                "tests": [
+                    { "test": "p a", "kills": ["m1"], "unique_kills": [] },
+                    { "test": "p b", "kills": ["m1"], "unique_kills": [] }
+                ],
+                "coverage_without_kills": [],
+                "candidates": ["p a", "p b"]
+            }
+        });
+        let replayed = replay(&older.to_string(), &[], None).expect("the older report replays");
+        let proposal = replayed.matrix.proposal.expect("the matrix has a proposal");
+        assert_eq!(proposal.keep, names(&["p a"]));
+        assert_eq!(proposal.remove.len(), 1);
+        assert_eq!(proposal.remove[0].test, "p b");
+    }
+
+    #[test]
+    fn non_object_json_and_non_mutants_reports_are_refused() {
+        let other_kind = json!({
+            "kind": "deps",
+            "kill_matrix": matrix()
+        })
+        .to_string();
+        let other_kind_no_matrix = json!({ "kind": "deps" }).to_string();
+        for (text, words) in [
+            ("[1, 2]", "JSON object"),
+            (other_kind.as_str(), "not a `mutants` report"),
+            (other_kind_no_matrix.as_str(), "not a `mutants` report"),
+        ] {
+            let err = replay(text, &[], None).expect_err("the report is refused");
+            assert!(err.contains(words), "{text}: {err}");
+        }
+    }
+
+    #[test]
+    fn read_report_refuses_directory_oversized_and_invalid_utf8() {
+        let dir = tempfile::tempdir().expect("create a temporary directory");
+        let dir_err = read_report_with_limit(dir.path(), 64).expect_err("directory is refused");
+        assert!(dir_err.contains("directory"), "{dir_err}");
+
+        let large = dir.path().join("large.json");
+        std::fs::write(&large, vec![b' '; 65]).expect("write large file");
+        let size_err = read_report_with_limit(&large, 64).expect_err("oversized file is refused");
+        assert!(size_err.contains("larger than 64 bytes"), "{size_err}");
+
+        let bad_utf8 = dir.path().join("bad.json");
+        std::fs::write(&bad_utf8, [0xff, 0xfe]).expect("write invalid utf8");
+        let utf8_err = read_report_with_limit(&bad_utf8, 64).expect_err("invalid utf8 is refused");
+        assert!(utf8_err.contains("UTF-8"), "{utf8_err}");
+
+        let missing = dir.path().join("missing.json");
+        assert!(read_report_with_limit(&missing, 64).is_err());
     }
 }

@@ -299,8 +299,9 @@ impl<'a> Run<'a> {
                 .with_proposal(&options.keep, options.weight.unwrap_or_default())
                 .unwrap_or_else(|err| {
                     crate::render::warn(&format!(
-                        "no removal proposal: {err}. The report keeps the kill matrix for \
-                         `--from-report`."
+                        "no removal proposal: {err}. The report keeps the kill matrix. \
+                         Run `--from-report` with `--weight time` and `--keep`, or with \
+                         `--weight count`."
                     ));
                     matrix
                 })

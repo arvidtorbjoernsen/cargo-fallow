@@ -342,30 +342,31 @@ struct MutantsArgs {
     #[arg(long)]
     kill_matrix: bool,
     /// With `--kill-matrix` or `--from-report`: keep each test whose name contains
-    /// this value in the removal proposal, for example a test kept for what it
-    /// specifies. The flag can repeat. The report names a value that matches no test
-    /// with kills.
-    #[arg(long, value_name = "TEST", requires = "matrix")]
+    /// this value in the removal proposal. The flag can repeat. The report names
+    /// each value that matches no test with kills.
+    #[arg(long, value_name = "TEST", requires = "matrix", value_parser = non_empty_keep)]
     keep: Vec<String>,
     /// With `--kill-matrix` or `--from-report`: what the removal proposal weighs.
-    /// `count` keeps first the test that kills the most mutants that no kept test
-    /// kills; `time` the test that kills the most of them per millisecond of its
-    /// baseline time, so a slow test whose kills faster tests have is the one to
-    /// remove. `time` needs the time of each test that it weighs: pin a doctest
-    /// with `--keep`. Without the flag a run weighs by `count`, and `--from-report`
-    /// by the weight of the saved proposal.
+    /// `count` keeps first the test that kills the most uncovered mutants.
+    /// `time` keeps first the test that kills the most uncovered mutants per
+    /// millisecond of its baseline time.
+    /// `time` needs the baseline time of each weighed test: pin a doctest with
+    /// `--keep`.
+    /// Without this flag, a run uses `count` and `--from-report` uses the saved
+    /// proposal weight.
     #[arg(long, value_enum, requires = "matrix")]
     weight: Option<Weight>,
-    /// Read the JSON report of a `--kill-matrix` run, work out its removal proposal
-    /// again with the `--keep` values, and print the kill matrix as a run does, or
-    /// the report with `--format json`. This reads no workspace, compiles nothing
-    /// and runs no test, so a new pin needs no new run.
+    /// Read the JSON report of a `--kill-matrix` run and make its removal proposal
+    /// again with `--keep` and `--weight`.
+    /// Prints the kill matrix in human format, or the updated report with
+    /// `--format json`.
+    /// Reads no workspace, compiles nothing and runs no test.
     #[arg(long, value_name = "PATH", conflicts_with_all = [
         "manifest_path", "package", "work_dir", "in_diff", "fail_on_survivors", "inspect",
-        "list", "tier", "jobs", "memory_limit_mib", "low_memory_percent", "no_memory_guard",
-        "timeout", "time_budget", "max_mutants", "no_retry", "kill_matrix", "no_doctests",
-        "no_schema", "no_selection", "no_cache", "no_run", "keep_work_dir", "test_workspace",
-        "files", "exclude", "locked", "offline", "frozen",
+        "no_build", "list", "tier", "jobs", "memory_limit_mib", "low_memory_percent",
+        "no_memory_guard", "timeout", "time_budget", "max_mutants", "no_retry", "kill_matrix",
+        "no_doctests", "no_schema", "no_selection", "no_cache", "no_run", "keep_work_dir",
+        "test_workspace", "files", "exclude", "locked", "offline", "frozen",
     ])]
     from_report: Option<PathBuf>,
     /// Do not run the doctests for a survivor.
@@ -526,6 +527,15 @@ enum VisibilityKindArg {
     /// A `pub(crate)`, `pub(super)` or `pub(in path)` item that only its own module
     /// uses.
     UnnecessaryRestrictedVisibility,
+}
+
+/// A `--keep` value. An empty value would match every test.
+fn non_empty_keep(value: &str) -> Result<String, String> {
+    if value.is_empty() {
+        Err("a `--keep` value cannot be empty".to_owned())
+    } else {
+        Ok(value.to_owned())
+    }
 }
 
 /// An id of `--exclude`: 16 hexadecimal digits, as a report gives them. Upper case
@@ -879,10 +889,37 @@ mod tests {
             &["--kill-matrix", "--weight", "speed"],
             &["--from-report", "r.json", "--kill-matrix"],
             &["--from-report", "r.json", "--list"],
+            &["--from-report", "r.json", "--inspect", "0123456789abcdef"],
+            &["--from-report", "r.json", "--no-build"],
+            &["--from-report", "r.json", "--file", "src/lib.rs"],
+            &["--from-report", "r.json", "--in-diff", "HEAD"],
+            &["--from-report", "r.json", "--tier", "schema"],
+            &["--from-report", "r.json", "--fail-on-survivors"],
+            &["--from-report", "r.json", "--fail-on-issues"],
+            &["--from-report", "r.json", "--no-retry"],
+            &["--from-report", "r.json", "--test-workspace"],
             &["--from-report", "r.json", "--exclude", "0123456789abcdef"],
             &["--from-report", "r.json", "-p", "other"],
+            &["--from-report", "r.json", "--manifest-path", "Cargo.toml"],
+            &["--from-report", "r.json", "--work-dir", "work"],
             &["--from-report", "r.json", "--locked"],
+            &["--from-report", "r.json", "--offline"],
+            &["--from-report", "r.json", "--frozen"],
             &["--from-report", "r.json", "-j", "2"],
+            &["--from-report", "r.json", "--memory-limit", "512"],
+            &["--from-report", "r.json", "--low-memory-percent", "10"],
+            &["--from-report", "r.json", "--no-memory-guard"],
+            &["--from-report", "r.json", "--timeout", "10"],
+            &["--from-report", "r.json", "--time-budget", "10"],
+            &["--from-report", "r.json", "--max-mutants", "1"],
+            &["--from-report", "r.json", "--no-doctests"],
+            &["--from-report", "r.json", "--no-schema"],
+            &["--from-report", "r.json", "--no-selection"],
+            &["--from-report", "r.json", "--no-cache"],
+            &["--from-report", "r.json", "--no-run"],
+            &["--from-report", "r.json", "--keep-work-dir"],
+            &["--kill-matrix", "--keep", ""],
+            &["--from-report", "r.json", "--keep", ""],
         ] {
             let mut args = vec!["cargo-fallow", "mutants"];
             args.extend_from_slice(invalid);
