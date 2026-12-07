@@ -109,7 +109,7 @@ fn each_test_gets_its_baseline_time() {
 }
 
 /// The tests that ran with an undecided mutant are inconclusive; the others stay
-/// candidates.
+/// candidates, and the proposal keeps the inconclusive ones.
 #[test]
 fn an_undecided_mutant_withholds_only_the_tests_that_ran_with_it() {
     for (status, singular, _) in UNDECIDED
@@ -123,12 +123,18 @@ fn an_undecided_mutant_withholds_only_the_tests_that_ran_with_it() {
             killed("m2", &["b", "c"]),
             undecided,
         ];
-        let matrix = of(&rows, &[], WHOLE);
+        let matrix = of(&rows, &[], WHOLE)
+            .with_proposal(&[], Weight::Count)
+            .expect("the matrix gets a proposal");
         assert_eq!(matrix.status, MatrixStatus::Complete, "{status:?}");
         assert!(matrix.reasons.is_empty());
         assert_eq!(matrix.undecided, [format!("1 mutant {singular}")]);
         assert_eq!(matrix.inconclusive, ["c"]);
         assert_eq!(matrix.candidates, ["a", "b"]);
+        let Some(proposal) = matrix.proposal else {
+            panic!("a complete matrix has a proposal");
+        };
+        assert_eq!(proposal.keep, ["a", "c"]);
         // A reason of the whole run voids the bound doubt with the candidates.
         let files = Scope {
             files: true,

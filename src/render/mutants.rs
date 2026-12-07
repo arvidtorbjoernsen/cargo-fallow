@@ -156,7 +156,7 @@ fn kill_matrix_lines(out: &mut String, matrix: &KillMatrix) {
     if !matrix.inconclusive.is_empty() {
         let _ = writeln!(
             out,
-            "Inconclusive tests ({}): they ran with an undecided mutant ({}), so none is a candidate.",
+            "Inconclusive tests ({}): they ran with an undecided mutant ({}), so none is a candidate and the proposal keeps each.",
             matrix.inconclusive.len(),
             matrix.undecided.join(", ")
         );
@@ -519,7 +519,7 @@ mod tests {
         let mut out = String::new();
         kill_matrix_lines(&mut out, &with_doubt);
         assert!(out.contains(
-            "Inconclusive tests (1): they ran with an undecided mutant (1 mutant timed out), so none is a candidate.\n  p::b d\nRedundant test candidates (3)"
+            "Inconclusive tests (1): they ran with an undecided mutant (1 mutant timed out), so none is a candidate and the proposal keeps each.\n  p::b d\nRedundant test candidates (3)"
         ));
     }
 

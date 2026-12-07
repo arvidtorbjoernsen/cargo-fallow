@@ -2,12 +2,13 @@
 //! `cargo fallow mutants --from-report <json> --keep <test>`. The command builds
 //! nothing and runs no test, so a new pin needs no new run.
 //!
-//! The proposal reads only the tests of the matrix and their kills, and the
-//! report holds each of them. The saved report with the pins of its run gives
-//! the proposal of its run. The candidates, unique kills and status do not
-//! depend on pins and stay unchanged. The command uses the saved proposal weight
-//! unless `--weight` gives another. `--weight time` reads each baseline time and
-//! refuses a report that has no times instead of guessing.
+//! The proposal reads only the tests of the matrix, their kills and the
+//! inconclusive tests, and the report holds each of them. The saved report with
+//! the pins of its run gives the proposal of its run. The candidates, unique
+//! kills and status do not depend on pins and stay unchanged. The command uses
+//! the saved proposal weight unless `--weight` gives another. `--weight time`
+//! reads each baseline time and refuses a report that has no times instead of
+//! guessing.
 
 use std::fs::{self, File};
 use std::io::{self, Read};

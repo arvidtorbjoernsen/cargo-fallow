@@ -98,7 +98,7 @@ pub struct KillMatrix {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub undecided: Vec<String>,
     /// The tests that ran with an `undecided` mutant, sorted by name: such a test
-    /// can hold its only kill, so it is no candidate.
+    /// can hold its only kill, so it is no candidate, and the proposal keeps it.
     /// Empty when the matrix is incomplete.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inconclusive: Vec<String>,
@@ -116,7 +116,7 @@ pub struct KillMatrix {
 
 impl KillMatrix {
     /// The matrix with its removal proposal by `weight`, the tests that `pins`
-    /// names kept. An incomplete matrix gets no proposal.
+    /// names and the inconclusive tests kept. An incomplete matrix gets no proposal.
     ///
     /// # Errors
     ///
@@ -124,7 +124,7 @@ impl KillMatrix {
     /// time.
     pub fn with_proposal(self, pins: &[String], weight: Weight) -> Result<Self, String> {
         let proposal = if self.status == MatrixStatus::Complete {
-            Some(proposal::of(&self.tests, pins, weight)?)
+            Some(proposal::of(&self.tests, pins, &self.inconclusive, weight)?)
         } else {
             None
         };

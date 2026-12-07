@@ -1,6 +1,6 @@
 //! The mutants with no complete list of killers. A test that ran with such a
-//! mutant can hold its only kill, so it is no candidate.
-//! A mutant runs only the tests that the coverage map selects for it, so a test
+//! mutant can hold its only kill, so it is no candidate, and the proposal keeps
+//! it. A mutant runs only the tests that the coverage map selects for it, so a test
 //! that did not run with it holds none of its kills. When the run knows the tests
 //! of each such mutant, only those tests are in doubt. A mutant with each test, or
 //! one that comes from the journal, a mutant that did not run, and one excluded by
