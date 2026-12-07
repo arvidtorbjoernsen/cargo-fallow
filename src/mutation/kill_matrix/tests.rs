@@ -108,14 +108,53 @@ fn each_test_gets_its_baseline_time() {
     assert_eq!(time("src/lib.rs - f (line 3)"), None);
 }
 
+/// The tests that ran with an undecided mutant are inconclusive; the others stay
+/// candidates.
 #[test]
-fn an_undecided_mutant_or_an_unnamed_kill_withholds_the_candidates() {
+fn an_undecided_mutant_withholds_only_the_tests_that_ran_with_it() {
+    for (status, singular, _) in UNDECIDED
+        .into_iter()
+        .filter(|(s, _, _)| PER_TEST.contains(s))
+    {
+        let mut undecided = with("m3", status);
+        undecided.covering = Some(vec!["c".to_owned()]);
+        let rows = [
+            killed("m1", &["a", "b"]),
+            killed("m2", &["b", "c"]),
+            undecided,
+        ];
+        let matrix = of(&rows, &[], WHOLE);
+        assert_eq!(matrix.status, MatrixStatus::Complete, "{status:?}");
+        assert!(matrix.reasons.is_empty());
+        assert_eq!(matrix.undecided, [format!("1 mutant {singular}")]);
+        assert_eq!(matrix.inconclusive, ["c"]);
+        assert_eq!(matrix.candidates, ["a", "b"]);
+        // A reason of the whole run voids the bound doubt with the candidates.
+        let files = Scope {
+            files: true,
+            ..WHOLE
+        };
+        let matrix = of(&rows, &[], files);
+        assert_eq!(matrix.status, MatrixStatus::Incomplete);
+        assert!(matrix.undecided.is_empty() && matrix.inconclusive.is_empty());
+    }
+}
+
+/// With no tests of its own (each test ran, or it came from the journal), or not
+/// run at all, an undecided mutant leaves the whole matrix incomplete.
+#[test]
+fn an_undecided_mutant_with_unknown_tests_or_an_unnamed_kill_withholds_the_candidates() {
     for (status, singular, plural) in UNDECIDED {
-        let one = [killed("m1", &["a", "b"]), with("m2", status)];
-        let matrix = of(&one, &[], WHOLE);
+        let mut undecided = with("m2", status);
+        if status == Status::Pending {
+            undecided.covering = Some(vec!["a".to_owned()]);
+        }
+        let rows = [killed("m1", &["a", "b"]), undecided];
+        let matrix = of(&rows, &[], WHOLE);
         assert_eq!(matrix.status, MatrixStatus::Incomplete, "{status:?}");
         assert_eq!(matrix.reasons, [format!("1 mutant {singular}")]);
         assert!(matrix.candidates.is_empty());
+        assert!(matrix.undecided.is_empty() && matrix.inconclusive.is_empty());
         // The kills stay readable.
         assert_eq!(matrix.tests.len(), 2);
 

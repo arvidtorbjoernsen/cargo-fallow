@@ -3,20 +3,26 @@
 //! A mutant runs only the tests that the coverage map selects for it, so a test
 //! that did not run with it holds none of its kills. When the run knows the tests
 //! of each such mutant, only those tests are in doubt. A mutant with each test, or
-//! one that comes from the journal, and a mutant that did not run, leave the whole
-//! matrix incomplete.
+//! one that comes from the journal, a mutant that did not run, and one excluded by
+//! `--exclude`, leave the whole matrix incomplete.
 
 use std::collections::BTreeSet;
 
 use crate::mutation::report::MutantRow;
 use crate::mutation::status::Status;
 
-/// The statuses with no complete list of killers, and the words of their reason.
-pub const UNDECIDED: [(Status, &str); 4] = [
-    (Status::Timeout, "timed out"),
-    (Status::RuntimeError, "had a runtime error"),
-    (Status::Flaky, "were flaky"),
-    (Status::Pending, "did not run"),
+/// The statuses with no complete list of killers, with singular and plural
+/// reason text.
+pub const UNDECIDED: [(Status, &str, &str); 5] = [
+    (Status::Timeout, "timed out", "timed out"),
+    (
+        Status::RuntimeError,
+        "had a runtime error",
+        "had a runtime error",
+    ),
+    (Status::Flaky, "was flaky", "were flaky"),
+    (Status::Pending, "did not run", "did not run"),
+    (Status::Excluded, "was excluded", "were excluded"),
 ];
 
 /// The statuses whose doubt the tests of the mutant bound: the mutant ran.
@@ -36,7 +42,7 @@ pub struct Doubt {
 /// The doubt of `rows`.
 pub fn of(rows: &[MutantRow]) -> Doubt {
     let mut doubt = Doubt::default();
-    for (status, words) in UNDECIDED {
+    for (status, singular, plural) in UNDECIDED {
         let (mut bounded, mut whole) = (0, 0);
         for row in rows.iter().filter(|row| row.status == status) {
             match &row.covering {
@@ -48,17 +54,19 @@ pub fn of(rows: &[MutantRow]) -> Doubt {
             }
         }
         if whole > 0 {
-            doubt
-                .reasons
-                .push(format!("{whole} {} {words}", noun(whole)));
+            doubt.reasons.push(reason(whole, singular, plural));
         }
         if bounded > 0 {
-            doubt
-                .bounded
-                .push(format!("{bounded} {} {words}", noun(bounded)));
+            doubt.bounded.push(reason(bounded, singular, plural));
         }
     }
     doubt
+}
+
+/// `count` mutants and their reason, in the singular or the plural.
+fn reason(count: usize, singular: &str, plural: &str) -> String {
+    let words = if count == 1 { singular } else { plural };
+    format!("{count} {} {words}", noun(count))
 }
 
 /// The noun of `count` mutants.

@@ -135,6 +135,8 @@ mod tests {
             ],
             coverage_without_kills: vec!["p d".to_owned()],
             candidates: vec!["p a".to_owned(), "p b".to_owned()],
+            undecided: Vec::new(),
+            inconclusive: Vec::new(),
             own_lines: BTreeMap::from([("p a".to_owned(), 0)]),
             proposal: None,
         }
