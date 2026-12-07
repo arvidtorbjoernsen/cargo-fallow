@@ -200,6 +200,7 @@ mod tests {
             tests_run: 0,
             doctests_run: 0,
             no_line_data: false,
+            covering: None,
             actions: Vec::new(),
         }
     }

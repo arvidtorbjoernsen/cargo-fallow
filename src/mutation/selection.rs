@@ -33,6 +33,9 @@ pub struct Picked {
     pub baseline_ms: u64,
     /// True when the map has no data on the lines of the mutant.
     pub no_line_data: bool,
+    /// The tests of the filter, as nextest names them. `None` when the run has
+    /// each test.
+    pub tests: Option<Vec<String>>,
 }
 
 /// The map with a lookup from a test name to its index.
@@ -91,12 +94,16 @@ impl Selector {
                 .map(|name| format!("{}::{}", name.package, name.binary))
                 .collect()
         });
+        let names = only
+            .as_ref()
+            .map(|_| selected.iter().map(|(name, _)| name.clone()).collect());
         Picked {
             only,
             suites,
             empty: selected.is_empty(),
             baseline_ms,
             no_line_data: hits.is_none(),
+            tests: names,
         }
     }
 }
@@ -166,6 +173,7 @@ mod tests {
         );
         assert_eq!(picked.baseline_ms, 7);
         assert_eq!(picked.suites, Some(["p::b".to_owned()].into()));
+        assert_eq!(picked.tests, Some(vec!["p::b$two".to_owned()]));
         assert!(!picked.empty);
         assert!(!picked.no_line_data);
     }
@@ -195,6 +203,7 @@ mod tests {
         let picked = selector().pick(&all, "a.rs", (40, 41));
         assert_eq!(picked.only, None);
         assert_eq!(picked.suites, None);
+        assert_eq!(picked.tests, None, "each test runs");
         assert_eq!(picked.baseline_ms, 12);
         assert!(picked.no_line_data);
     }

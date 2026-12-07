@@ -41,8 +41,10 @@ use crate::mutation::status::Status;
 
 pub mod proposal;
 pub mod replay;
+mod undecided;
 
 use proposal::{Proposal, Weight};
+pub use undecided::PER_TEST;
 
 /// Whether the matrix has the evidence for candidates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

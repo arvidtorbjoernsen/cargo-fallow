@@ -221,6 +221,8 @@ struct TierRun<'a> {
     nextest_baseline_ms: u64,
     doc_limit: Duration,
     doctests: bool,
+    /// The doctests of the baseline, as the kill matrix names them.
+    doctest_names: Vec<String>,
     /// The tests that can run, fastest first, with their baseline time.
     tests: Vec<(String, u64)>,
     /// The nextest tool config with the order of `tests`.
@@ -630,6 +632,7 @@ impl Engine<'_> {
             doctests: self.options.doctests
                 && clean.doc.status == SuiteStatus::Completed
                 && clean.doc.pass > 0,
+            doctest_names: clean.doc.passes.keys().cloned().collect(),
         })
     }
 
@@ -1138,6 +1141,7 @@ impl Engine<'_> {
             doctests: self.options.doctests
                 && run.doc.status == SuiteStatus::Completed
                 && run.doc.pass > 0,
+            doctest_names: run.doc.passes.keys().cloned().collect(),
         })
     }
 
@@ -1387,7 +1391,9 @@ impl Engine<'_> {
             let picked = self.pick(state, setup, job);
             let label = id_text(job.planned.id);
             self.evaluate(setup, state, Some(job.planned.id), &label, &picked)
-                .map(|done| Some(self.finished_row(&start_rows[job.row], done, &picked, state)))
+                .map(|done| {
+                    Some(self.finished_row(&start_rows[job.row], done, &picked, setup, state))
+                })
         })?;
         for (index, row) in results {
             rows[jobs[index].row] = row;
@@ -1420,7 +1426,7 @@ impl Engine<'_> {
                 fs::write(&path, &file.original)?;
                 done?
             };
-            rows[job.row] = self.finished_row(&rows[job.row], done, &picked, state);
+            rows[job.row] = self.finished_row(&rows[job.row], done, &picked, setup, state);
         }
         Ok(None)
     }
@@ -1434,6 +1440,7 @@ impl Engine<'_> {
                 empty: false,
                 baseline_ms: setup.nextest_baseline_ms,
                 no_line_data: false,
+                tests: None,
             };
         };
         if job.planned.constant {
@@ -1443,6 +1450,7 @@ impl Engine<'_> {
                 empty: false,
                 baseline_ms: setup.nextest_baseline_ms,
                 no_line_data: true,
+                tests: None,
             };
         }
         let file = &self.files[job.planned.file];
@@ -1726,6 +1734,7 @@ impl Engine<'_> {
         row: &MutantRow,
         done: Done,
         picked: &Picked,
+        setup: &TierRun<'_>,
         state: RunState<'_>,
     ) -> MutantRow {
         let mut row = row.clone();
@@ -1739,6 +1748,13 @@ impl Engine<'_> {
         // killers is not complete.
         if !self.options.kill_matrix {
             row.killers.clear();
+        } else if crate::mutation::kill_matrix::PER_TEST.contains(&row.status) {
+            let doctests: &[String] = if setup.doctests {
+                &setup.doctest_names
+            } else {
+                &[]
+            };
+            row.covering = covering(picked.tests.as_deref(), doctests);
         }
         if let Some(journal) = state.journal {
             journal.record(&row);
@@ -1759,6 +1775,13 @@ impl Engine<'_> {
 
 /// The reason of a mutant with a verdict from no run.
 const NO_TEST: &str = "no test executes this line";
+/// The tests that ran with a mutant, as the kill matrix names them: the nextest
+/// tests of its filter and `doctests`. `None` when each nextest test ran.
+fn covering(tests: Option<&[String]>, doctests: &[String]) -> Option<Vec<String>> {
+    let nextest = tests?.iter().map(|name| name.replace('$', " "));
+    Some(nextest.chain(doctests.iter().cloned()).collect())
+}
+
 /// The reason of a mutant where only the doctests ran. The doctests have no line
 /// data, so a pass does not show that they execute the mutant.
 const NO_TEST_BUT_DOCTESTS: &str =
@@ -1985,6 +2008,17 @@ mod tests {
         assert!(retry_can_change_a_timeout(limit, 2000));
         assert!(retry_can_change_a_timeout(limit, 15_000));
         assert!(!retry_can_change_a_timeout(Duration::ZERO, 0));
+    }
+
+    #[test]
+    fn an_undecided_mutant_covers_its_filter_and_the_doctests() {
+        let doctests = ["src/lib.rs - f".to_owned()];
+        let filter = ["p::b$one".to_owned()];
+        assert_eq!(
+            covering(Some(&filter), &doctests),
+            Some(vec!["p::b one".to_owned(), "src/lib.rs - f".to_owned()])
+        );
+        assert_eq!(covering(None, &doctests), None, "each test ran");
     }
 
     #[test]
