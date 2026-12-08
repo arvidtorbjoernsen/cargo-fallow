@@ -2,9 +2,11 @@
 //! mutant can hold its only kill, so it is no candidate, and the proposal keeps
 //! it. A mutant runs only the tests that the coverage map selects for it, so a test
 //! that did not run with it holds none of its kills. When the run knows the tests
-//! of each such mutant, only those tests are in doubt. A mutant with each test, or
-//! one that comes from the journal, a mutant that did not run, and one excluded by
-//! `--exclude`, leave the whole matrix incomplete.
+//! of each such mutant, only those tests are in doubt. A mutant excluded by
+//! `--exclude` does not run, but the coverage map gives the tests that would run
+//! with it, so only those are in doubt too. A mutant with each test, one that comes
+//! from the journal, and a mutant that did not run, leave the whole matrix
+//! incomplete.
 
 use std::collections::BTreeSet;
 
@@ -26,8 +28,14 @@ pub const UNDECIDED: [(Status, &str, &str); 5] = [
     (Status::Excluded, "was excluded", "were excluded"),
 ];
 
-/// The statuses whose doubt the tests of the mutant bound: the mutant ran.
-pub const PER_TEST: [Status; 3] = [Status::Timeout, Status::RuntimeError, Status::Flaky];
+/// The statuses whose doubt the tests of the mutant bound: the mutant ran, or
+/// `--exclude` named it and the coverage map gives its tests.
+pub const PER_TEST: [Status; 4] = [
+    Status::Timeout,
+    Status::RuntimeError,
+    Status::Flaky,
+    Status::Excluded,
+];
 
 /// What the undecided mutants of a run leave in doubt.
 #[derive(Debug, Default)]
