@@ -99,6 +99,7 @@ pub fn paths_in_tree(node: &SyntaxNode) -> Vec<TokenPath> {
     for token in &tokens {
         if token.kind() == SyntaxKind::STRING {
             paths.extend(path_in_string(token.text()));
+            paths.extend(captures_in_string(token.text()));
         }
     }
     paths
@@ -549,16 +550,79 @@ fn record_fields(pieces: &[Piece<'_>], open: usize) -> Vec<usize> {
 /// A path in a string literal, as in `#[serde(with = "a::b")]`.
 fn path_in_string(literal: &str) -> Option<TokenPath> {
     let text = literal.strip_prefix('"')?.strip_suffix('"')?;
-    let looks_like_path = !text.is_empty()
-        && text.split("::").all(|part| {
-            let mut chars = part.chars();
-            chars
-                .next()
-                .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        });
-    looks_like_path.then(|| TokenPath {
-        segments: text.split("::").map(str::to_owned).collect(),
+    let looks_like_path = !text.is_empty() && text.split("::").all(is_identifier);
+    looks_like_path.then(|| name_path(text.split("::").map(str::to_owned).collect()))
+}
+
+/// The names that a format string captures, as in `format!("{name:>width$}")`:
+/// an argument that is a name, and a width or a precision `name$`. A string in the
+/// tokens of any macro can be a format string, so each such string counts.
+fn captures_in_string(literal: &str) -> Vec<TokenPath> {
+    let raw = literal.starts_with('r');
+    let text = literal.trim_start_matches('r').trim_start_matches('#');
+    let Some(text) = text.trim_end_matches('#').strip_prefix('"') else {
+        return Vec::new();
+    };
+    let text = if raw {
+        text.to_owned()
+    } else {
+        without_unicode_escapes(text)
+    };
+    let mut names = Vec::new();
+    // `{{` is a literal brace. Each other `{` opens an argument up to its `}`.
+    for piece in text.split("{{").flat_map(|part| part.split('{').skip(1)) {
+        let Some((field, _)) = piece.split_once('}') else {
+            continue;
+        };
+        let (argument, spec) = field.split_once(':').unwrap_or((field, ""));
+        names.push(argument.trim());
+        let counts = spec.split('$').collect::<Vec<_>>();
+        for count in counts.iter().take(counts.len().saturating_sub(1)) {
+            let start = count
+                .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .map_or(0, |at| at + 1);
+            names.push(&count[start..]);
+        }
+    }
+    names
+        .into_iter()
+        .filter(|name| *name != "_" && is_identifier(name))
+        .map(|name| name_path(vec![name.to_owned()]))
+        .collect()
+}
+
+/// `text` without its `\u{..}` escapes, whose braces are no argument. An escaped
+/// backslash stays, so `\\u{name}` keeps its argument.
+fn without_unicode_escapes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            // `take_while` also takes the `}` that ends the escape.
+            Some('u') => chars.by_ref().take_while(|&c| c != '}').for_each(drop),
+            next => out.extend(std::iter::once(c).chain(next)),
+        }
+    }
+    out
+}
+
+/// True when `part` is a name: a letter or `_`, then letters, digits and `_`.
+fn is_identifier(part: &str) -> bool {
+    let mut chars = part.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// A plain path of `segments`, from a string.
+fn name_path(segments: Vec<String>) -> TokenPath {
+    TokenPath {
+        segments,
         global: false,
         member: false,
         record: None,
@@ -567,7 +631,7 @@ fn path_in_string(literal: &str) -> Option<TokenPath> {
         defined: false,
         call: false,
         grouped: false,
-    })
+    }
 }
 
 /// The Rust code blocks of a Markdown text, as rustdoc compiles them.
@@ -847,6 +911,27 @@ mod tests {
         );
         assert_eq!(path_in_string("\"two words\""), None);
         assert_eq!(path_in_string("\"\""), None);
+    }
+
+    #[test]
+    fn format_captures_count() {
+        // `[` and `]` stand for the braces, so that the literals here are no
+        // format strings for clippy.
+        let names = |literal: &str| -> Vec<String> {
+            captures_in_string(&literal.replace('[', "{").replace(']', "}"))
+                .into_iter()
+                .flat_map(|path| path.segments)
+                .collect()
+        };
+        assert_eq!(names("\"[a] [b:?] [0] []\""), ["a", "b"]);
+        assert_eq!(names("\"[a:>w$.p$] [:1$]\""), ["a", "w", "p"]);
+        assert_eq!(names("r#\"[a]\"#"), ["a"]);
+        assert!(names("\"[[a]] [_] no braces\"").is_empty());
+        assert_eq!(names("\"[[[a]]]\""), ["a"]);
+        // A `\u[..]` escape is no argument; an escaped backslash before `u` is none.
+        assert!(names("\"\\u[e9] \\u[fe0f]\"").is_empty());
+        assert_eq!(names("\"\\\\u[a]\""), ["a"]);
+        assert_eq!(names("r\"\\u[a]\""), ["a"]);
     }
 
     #[test]

@@ -112,7 +112,9 @@ expansion:
 - each item with the name of a method call or a field access, because the
   type of the receiver is unknown,
 - each item with a name in macro tokens, in an attribute or in a
-  documentation code block,
+  documentation code block. A string in macro tokens can be a format string,
+  so the names that it captures count too: `{name}`, and a width or a
+  precision `name$`, as in `format!("{label:>width$}")`,
 - each item that the output tokens of a proc-macro crate name. See
   [Proc-macro output](#proc-macro-output),
 - items of trait impls, `#[macro_export]` macros and proc-macro entry points,
