@@ -390,9 +390,9 @@ and doctests have no coverage data, so they have no entry in `own_lines` and
 do not reduce the count of another test. A run with `--file` or `--in-diff`
 counts only the lines of its files.
 
-The matrix is `incomplete` when it does not have all the killers of each
-mutant. An incomplete matrix gives no candidate, and `reasons` tells why. These
-conditions make the matrix incomplete:
+The matrix is `incomplete` when the run cannot limit missing killer evidence to
+named tests. An incomplete matrix gives no candidate, and `reasons` tells why.
+These conditions make the matrix incomplete:
 
 - A mutant has the status `pending` or `excluded`.
 - A mutant has the status `timeout`, `runtime_error` or `flaky`, and the run
@@ -431,7 +431,8 @@ tests that the run selected for the mutant are in doubt:
   that the run selected for them. These include each doctest when the doctests can run
   with the mutant.
 - An inconclusive test is not a candidate, because it can have the only kill of
-  an undecided mutant. The proposal keeps it, as it keeps a `--keep` test.
+  an undecided mutant. The proposal keeps it when it has kills, as it keeps a
+  `--keep` test. A test with no kill is not part of the proposal.
 - The matrix stays `complete` for the other tests.
 
 The run does not know the tests of a mutant in these conditions, so the whole
@@ -461,9 +462,9 @@ The candidates are not a set of tests that you can remove together. The
 
 The command makes the proposal in three steps:
 
-1. Each test whose name contains a `--keep` value stays, and each inconclusive
-   test stays. Use `--keep` for a test that you keep for what it specifies,
-   for example a negative case.
+1. Each test with kills whose name contains a `--keep` value stays, and each
+   inconclusive test with kills stays. Use `--keep` for a test that you keep
+   for what it specifies, for example a negative case.
 2. The command adds the test that kills the most mutants that no kept test
    kills. It does this again until the kept tests kill each mutant.
 3. A later pick can make an earlier pick redundant. Thus, the command removes
@@ -484,11 +485,11 @@ gives no proposal.
   tests are then the cover, and a slow test is a test to remove when the fast
   tests kill its mutants.
 
-`--weight time` needs the time of each test that it weighs. A `--keep` test is
-not weighed. When a weighed test has no time, for example a doctest, the run
-gives a warning, and the report keeps the matrix with no proposal. Then use
-`--from-report` with `--weight time` and `--keep` on that test, or with
-`--weight count`.
+`--weight time` needs the time of each test that it weighs. A `--keep` test or
+an inconclusive test is not weighed. When a weighed test has no time, for
+example a doctest, the run gives a warning, and the report keeps the matrix
+with no proposal. Then use `--from-report` with `--weight time` and `--keep` on
+that test, or with `--weight count`.
 
 `--keep` and `--weight` need `--kill-matrix` or `--from-report`. A `--keep`
 value that matches no test does not stop the run, and `unmatched_pins` gives

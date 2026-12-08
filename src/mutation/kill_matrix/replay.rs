@@ -233,6 +233,21 @@ mod tests {
         let back = replay(&by_time.report.to_string(), &[], Some(Weight::Count))
             .expect("the report replays");
         assert_eq!(back.matrix, run);
+
+        // Zero-kill inconclusive tests stay in `inconclusive` without clearing `keep_ms`.
+        let mut with_zero_kill = matrix(&["p d", "src/lib.rs - idle_doc"]);
+        for (test, ms) in with_zero_kill.tests.iter_mut().zip([40, 10, 5]) {
+            test.time_ms = Some(ms);
+        }
+        let replayed = replay(&saved(&with_zero_kill).to_string(), &[], Some(Weight::Time))
+            .expect("zero-kill inconclusive tests replay by time");
+        let proposal = replayed.matrix.proposal.expect("the matrix has a proposal");
+        assert_eq!(proposal.keep, names(&["p b", "p c"]));
+        assert_eq!((proposal.keep_ms, proposal.remove_ms), (Some(15), Some(40)));
+        assert_eq!(
+            replayed.matrix.inconclusive,
+            names(&["p d", "src/lib.rs - idle_doc"])
+        );
     }
 
     #[test]

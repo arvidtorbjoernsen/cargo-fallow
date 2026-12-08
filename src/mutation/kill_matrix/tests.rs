@@ -146,6 +146,77 @@ fn an_undecided_mutant_withholds_only_the_tests_that_ran_with_it() {
     }
 }
 
+/// An inconclusive doctest with `$` in its file path matches its killer name,
+/// stays out of `candidates`, stays in `proposal.keep`, and skips `--weight time`.
+/// A zero-kill inconclusive test stays in `inconclusive`, stays out of
+/// `proposal.keep`, and does not erase `keep_ms`.
+#[test]
+fn dollar_doctest_and_zero_kill_inconclusive_tests_stay_consistent_with_the_proposal() {
+    let mut timeout = with("m3", Status::Timeout);
+    timeout.covering = covering(
+        Some(&["p::b$zero".to_owned()]),
+        &[
+            "src/bill$usd.rs - price".to_owned(),
+            "src/lib.rs - idle_doc".to_owned(),
+        ],
+    );
+    let rows = [
+        killed("m1", &["p::b a", "p::b b"]),
+        killed("m2", &["p::b a", "src/bill usd.rs - price"]),
+        timeout,
+    ];
+    let mapped = [
+        "p::b$a".to_owned(),
+        "p::b$b".to_owned(),
+        "p::b$zero".to_owned(),
+    ];
+    let times = BTreeMap::from([
+        ("p::b$a".to_owned(), 40),
+        ("p::b$b".to_owned(), 10),
+        ("p::b$zero".to_owned(), 5),
+    ]);
+    let matrix = of(&rows, &mapped, WHOLE)
+        .with_times(&times)
+        .with_proposal(&[], Weight::Time)
+        .expect("inconclusive untimed doctest is not weighed");
+    assert_eq!(matrix.status, MatrixStatus::Complete);
+    assert_eq!(matrix.coverage_without_kills, ["p::b zero"]);
+    assert_eq!(
+        matrix.inconclusive,
+        [
+            "p::b zero",
+            "src/bill usd.rs - price",
+            "src/lib.rs - idle_doc",
+        ]
+    );
+    assert_eq!(matrix.candidates, ["p::b a", "p::b b"]);
+    let proposal = matrix.proposal.expect("a complete matrix has a proposal");
+    assert_eq!(proposal.keep, ["p::b b", "src/bill usd.rs - price"]);
+    assert_eq!(proposal.remove.len(), 1);
+    assert_eq!(proposal.remove[0].test, "p::b a");
+    assert!(proposal.unmatched_pins.is_empty());
+
+    // When only zero-kill tests are inconclusive, timed `keep_ms` stays intact.
+    let mut zero_only = with("m4", Status::Timeout);
+    zero_only.covering = covering(
+        Some(&["p::b$zero".to_owned()]),
+        &["src/lib.rs - idle_doc".to_owned()],
+    );
+    let timed_rows = [killed("m1", &["p::b a", "p::b b"]), zero_only];
+    let timed_matrix = of(&timed_rows, &mapped, WHOLE)
+        .with_times(&times)
+        .with_proposal(&[], Weight::Time)
+        .expect("zero-kill inconclusive tests are not weighed");
+    let timed_proposal = timed_matrix
+        .proposal
+        .expect("a complete matrix has a proposal");
+    assert_eq!(timed_proposal.keep, ["p::b b"]);
+    assert_eq!(
+        (timed_proposal.keep_ms, timed_proposal.remove_ms),
+        (Some(10), Some(40))
+    );
+}
+
 /// With no tests of its own (each test ran, or it came from the journal), or not
 /// run at all, an undecided mutant leaves the whole matrix incomplete.
 #[test]

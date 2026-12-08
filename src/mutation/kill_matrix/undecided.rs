@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 use crate::mutation::report::MutantRow;
 use crate::mutation::status::Status;
+use crate::mutation::testrun::Suite;
 
 /// The statuses with no complete list of killers, with singular and plural
 /// reason text.
@@ -74,11 +75,26 @@ pub const fn noun(count: usize) -> &'static str {
     if count == 1 { "mutant" } else { "mutants" }
 }
 
-/// The tests that ran with a mutant, as the kill matrix names them: the nextest
+/// The doctests that passed in a baseline, as `parse_doctests` names them.
+pub fn passing_doctests(suite: &Suite) -> Vec<String> {
+    suite
+        .passes
+        .iter()
+        .filter(|&(_, &passes)| passes > 0)
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// The tests selected for a mutant, as the kill matrix names them: the nextest
 /// tests of its filter and `doctests`. `None` when each nextest test ran.
 pub fn covering(tests: Option<&[String]>, doctests: &[String]) -> Option<Vec<String>> {
-    let nextest = tests?.iter().map(|name| name.replace('$', " "));
-    Some(nextest.chain(doctests.iter().cloned()).collect())
+    Some(
+        tests?
+            .iter()
+            .chain(doctests.iter())
+            .map(|name| name.replace('$', " "))
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -94,5 +110,40 @@ mod tests {
             Some(vec!["p::b one".to_owned(), "src/lib.rs - f".to_owned()])
         );
         assert_eq!(covering(None, &doctests), None, "each test ran");
+    }
+
+    #[test]
+    fn a_dollar_sign_in_a_doctest_path_matches_the_killer_name() {
+        let doctests = ["src/bill$usd.rs - price".to_owned()];
+        let filter = ["p::b$one".to_owned()];
+        assert_eq!(
+            covering(Some(&filter), &doctests),
+            Some(vec![
+                "p::b one".to_owned(),
+                "src/bill usd.rs - price".to_owned(),
+            ])
+        );
+    }
+
+    #[test]
+    fn passing_doctests_skips_baseline_failures() {
+        let mut doc = Suite {
+            status: crate::mutation::testrun::SuiteStatus::Completed,
+            pass: 1,
+            fail: 1,
+            ignored: 0,
+            elapsed_ms: 0,
+            passes: std::collections::BTreeMap::from([
+                ("src/lib.rs - fails".to_owned(), 0),
+                ("src/lib.rs - ok".to_owned(), 1),
+            ]),
+            failed: vec!["src/lib.rs - fails".to_owned()],
+            times: std::collections::BTreeMap::new(),
+            timed_out: BTreeSet::new(),
+            started: 2,
+        };
+        assert_eq!(passing_doctests(&doc), ["src/lib.rs - ok"]);
+        doc.passes.insert("src/lib.rs - ok".to_owned(), 0);
+        assert!(passing_doctests(&doc).is_empty());
     }
 }

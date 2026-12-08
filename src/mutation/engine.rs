@@ -632,7 +632,7 @@ impl Engine<'_> {
             doctests: self.options.doctests
                 && clean.doc.status == SuiteStatus::Completed
                 && clean.doc.pass > 0,
-            doctest_names: clean.doc.passes.keys().cloned().collect(),
+            doctest_names: crate::mutation::kill_matrix::passing_doctests(&clean.doc),
         })
     }
 
@@ -1141,7 +1141,7 @@ impl Engine<'_> {
             doctests: self.options.doctests
                 && run.doc.status == SuiteStatus::Completed
                 && run.doc.pass > 0,
-            doctest_names: run.doc.passes.keys().cloned().collect(),
+            doctest_names: crate::mutation::kill_matrix::passing_doctests(&run.doc),
         })
     }
 

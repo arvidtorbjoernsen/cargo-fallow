@@ -3723,7 +3723,7 @@
           "items": {
             "type": "string"
           },
-          "description": "The tests that ran with an `undecided` mutant, sorted by name: such a test\ncan hold its only kill, so it is no candidate, and the proposal keeps it.\nEmpty when the matrix is incomplete."
+          "description": "The tests selected for an `undecided` mutant, sorted by name. None is a\ncandidate, and the proposal keeps each one with kills. Empty when the\nmatrix is incomplete."
         },
         "own_lines": {
           "type": "object",
@@ -3892,12 +3892,12 @@
         {
           "type": "string",
           "const": "complete",
-          "description": "Each mutant that ran has a complete list of killers."
+          "description": "The matrix has complete evidence for each test that is not in `inconclusive`."
         },
         {
           "type": "string",
           "const": "incomplete",
-          "description": "Some mutant has no complete list of killers, so the matrix gives no\ncandidate."
+          "description": "Some scope limit or mutant with unknown tests withholds candidates and the\nproposal."
         }
       ],
       "description": "Whether the matrix has the evidence for candidates."

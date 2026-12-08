@@ -50,16 +50,16 @@ use proposal::{Proposal, Weight};
 #[cfg(test)]
 use undecided::UNDECIDED;
 use undecided::noun;
-pub use undecided::{PER_TEST, covering};
+pub use undecided::{PER_TEST, covering, passing_doctests};
 
 /// Whether the matrix has the evidence for candidates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MatrixStatus {
-    /// Each mutant that ran has a complete list of killers.
+    /// The matrix has complete evidence for each test that is not in `inconclusive`.
     Complete,
-    /// Some mutant has no complete list of killers, so the matrix gives no
-    /// candidate.
+    /// Some scope limit or mutant with unknown tests withholds candidates and the
+    /// proposal.
     Incomplete,
 }
 
@@ -97,9 +97,9 @@ pub struct KillMatrix {
     /// words. Their tests are `inconclusive`. Empty when the matrix is incomplete.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub undecided: Vec<String>,
-    /// The tests that ran with an `undecided` mutant, sorted by name: such a test
-    /// can hold its only kill, so it is no candidate, and the proposal keeps it.
-    /// Empty when the matrix is incomplete.
+    /// The tests selected for an `undecided` mutant, sorted by name. None is a
+    /// candidate, and the proposal keeps each one with kills. Empty when the
+    /// matrix is incomplete.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inconclusive: Vec<String>,
     /// The own lines of each mapped test, named as in `killed_by`. Each count is
