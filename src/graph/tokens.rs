@@ -595,55 +595,51 @@ fn parse_format_placeholder<'a>(rest: &'a str, names: &mut Vec<&'a str>) -> &'a 
     let (arg, after_arg) = take_argument(rest);
     let after_ws = after_arg.trim_start_matches(char::is_whitespace);
     if let Some(after_close) = after_ws.strip_prefix('}') {
-        if let Some(name) = arg {
-            names.push(name);
-        }
+        names.extend(arg);
         return after_close;
     }
     let Some(spec) = after_ws.strip_prefix(':') else {
         return rest;
     };
-    let mut s = skip_fill_and_align(spec);
-    if let Some(after) = s.strip_prefix(['+', '-']) {
-        s = after;
-    }
-    if let Some(after) = s.strip_prefix('#') {
-        s = after;
-    }
-    // `0$` is positional width 0, not the zero-padding flag.
-    if !s.starts_with("0$")
-        && let Some(after) = s.strip_prefix('0')
-    {
-        s = after;
-    }
-    let (width, after_width) = take_count(s);
-    s = after_width;
-    let mut prec = None;
-    if let Some(after_dot) = s.strip_prefix('.') {
-        if let Some(after_star) = after_dot.strip_prefix('*') {
-            s = after_star;
-        } else {
-            let (p, after_p) = take_count(after_dot);
-            prec = p;
-            s = after_p;
-        }
-    }
-    let Some((tail, after_close)) = s.split_once('}') else {
+    let Some((width, prec, after_close)) = parse_format_spec(spec) else {
         return close_empty_spec(spec, arg, rest, names);
     };
-    if tail.contains('{') {
-        return close_empty_spec(spec, arg, rest, names);
-    }
-    if let Some(name) = arg {
-        names.push(name);
-    }
-    if let Some(name) = width {
-        names.push(name);
-    }
-    if let Some(name) = prec {
-        names.push(name);
-    }
+    names.extend([arg, width, prec].into_iter().flatten());
     after_close
+}
+
+/// Parses a format specification after `:` up to its closing `}`.
+/// Returns the captured width name, precision name, and remaining text.
+fn parse_format_spec(spec: &str) -> Option<(Option<&str>, Option<&str>, &str)> {
+    let s = skip_format_flags(spec);
+    let (width, s) = take_count(s);
+    let (prec, s) = take_precision(s);
+    let (tail, after_close) = s.split_once('}')?;
+    (!tail.contains('{')).then_some((width, prec, after_close))
+}
+
+/// Skips `[[fill]align][sign]['#']['0']` at the start of a format specification.
+fn skip_format_flags(spec: &str) -> &str {
+    let s = skip_fill_and_align(spec);
+    let s = s.strip_prefix(['+', '-']).unwrap_or(s);
+    let s = s.strip_prefix('#').unwrap_or(s);
+    // `0$` is positional width 0, not the zero-padding flag.
+    if s.starts_with("0$") {
+        s
+    } else {
+        s.strip_prefix('0').unwrap_or(s)
+    }
+}
+
+/// Reads an optional `.precision` (`.*`, `.integer`, `.integer$`, or `.ident$`).
+fn take_precision(text: &str) -> (Option<&str>, &str) {
+    let Some(after_dot) = text.strip_prefix('.') else {
+        return (None, text);
+    };
+    if let Some(after_star) = after_dot.strip_prefix('*') {
+        return (None, after_star);
+    }
+    take_count(after_dot)
 }
 
 /// Handles `{arg:}` when the next character was `<`, `^` or `>` and looked like
@@ -657,9 +653,7 @@ fn close_empty_spec<'a>(
     let Some(after_close) = spec.strip_prefix('}') else {
         return rest;
     };
-    if let Some(name) = arg {
-        names.push(name);
-    }
+    names.extend(arg);
     after_close
 }
 
