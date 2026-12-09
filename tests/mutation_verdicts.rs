@@ -932,9 +932,9 @@ fn a_test_that_the_schema_breaks_still_judges_its_mutants() {
     }
 }
 
-/// An excluded mutant that a test the schema breaks can see would run in the
-/// rebuild tier, so that test is in doubt for it, and the matrix stays complete.
-/// The second test does not reach the mutant, so the map selects a part.
+/// The schema build breaks `order_kept`, so an excluded mutant it reaches would
+/// run in the rebuild tier. That test stays inconclusive, and the matrix stays
+/// complete because `other_kept` does not reach the mutant.
 #[test]
 fn an_excluded_mutant_keeps_the_test_that_the_schema_breaks_in_doubt() {
     let lib = format!(

@@ -24,6 +24,7 @@ use crate::mutation::files::CrateFile;
 use crate::mutation::guard::{Guard, Scope};
 use crate::mutation::id::id_text;
 use crate::mutation::journal::Journal;
+use crate::mutation::kill_matrix;
 use crate::mutation::plan::{
     Planned, keep_rebuild_only, lines_of, rebuild_mutants, rewrites_of, schema_mutants,
 };
@@ -435,9 +436,10 @@ impl Engine<'_> {
         has_test: bool,
         rows: &mut [MutantRow],
     ) -> Result<(Option<StopReason>, usize), CliError> {
-        // The clean tier's pick: a schema mutant that a lost test sees runs there too.
+        // The clean tier picks the tests; a schema mutant also takes `tiers.0` doctests.
         for job in excluded.iter().filter(|_| self.options.kill_matrix) {
-            rows[job.row].covering = covering_of(&self.pick(state, tiers.1, job), tiers.1);
+            let extra = tiers.0.filter(|_| job.planned.row.tier == Tier::Schema);
+            rows[job.row].covering = covering_of(&self.pick(state, tiers.1, job), tiers.1, extra);
         }
         if self.options.no_run {
             return Ok((None, 0));
@@ -1759,8 +1761,8 @@ impl Engine<'_> {
         // killers is not complete.
         if !self.options.kill_matrix {
             row.killers.clear();
-        } else if crate::mutation::kill_matrix::PER_TEST.contains(&row.status) {
-            row.covering = covering_of(picked, setup);
+        } else if kill_matrix::PER_TEST.contains(&row.status) {
+            row.covering = covering_of(picked, setup, None);
         }
         if let Some(journal) = state.journal {
             journal.record(&row);
@@ -1804,10 +1806,14 @@ fn prepare_or_error(tree: TestTree<'_>, label: &str) -> io::Result<BuildMeta> {
     })
 }
 
-/// The tests that `picked` runs in the tier of `setup`, as the kill matrix names them.
-fn covering_of(picked: &Picked, setup: &TierRun<'_>) -> Option<Vec<String>> {
-    let doctests = setup.doctest_names.get(..).filter(|_| setup.doctests);
-    crate::mutation::kill_matrix::covering(picked.tests.as_deref(), doctests.unwrap_or_default())
+/// The selected tests of one tier and optional extra doctests, as the kill matrix names them.
+fn covering_of(p: &Picked, s: &TierRun<'_>, extra: Option<&TierRun<'_>>) -> Option<Vec<String>> {
+    let docs = [Some(s), extra]
+        .into_iter()
+        .flatten()
+        .filter(|t| t.doctests)
+        .map(|t| t.doctest_names.as_slice());
+    kill_matrix::covering(p.tests.as_deref(), docs)
 }
 
 /// The source of the map, the cache and the journal of one run.
