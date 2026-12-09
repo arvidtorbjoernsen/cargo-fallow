@@ -119,8 +119,8 @@ fn set(rows: &[&str]) -> BTreeSet<String> {
     rows.iter().map(|row| (*row).to_owned()).collect()
 }
 
-/// `LABEL` and `WIDTH` are used only as a format string's captures,
-/// `{LABEL:>WIDTH$}`, and are no more dead than `local`.
+/// `LABEL` and `WIDTH` are used only as captures in a format string,
+/// `{LABEL:>WIDTH$}`. They get `unnecessary-public`, as `local` does.
 #[test]
 fn public_items_get_the_finding_that_their_uses_allow() {
     let dir = workspace(&[
