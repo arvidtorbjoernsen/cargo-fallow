@@ -308,6 +308,10 @@ and no mutant gets the blame. These builds count only toward the total limit of
 `--tier schema` keeps only the type-safe operators. `--tier rebuild` runs only the
 other operators, as rebuilds. `--no-schema` runs each mutant as a rebuild.
 
+`arithmetic-operator` makes two mutants of most operators, because a test can find
+one and miss the other. For example, `30 * 60` becomes `30 / 60`, which is 0, and
+`30 + 60`, which is 90. A shift, `|`, `&=` and `|=` get one mutant.
+
 A switch has one of these forms:
 
 - For an operator or a match guard, the switch is a `match` on the active mutant

@@ -519,7 +519,7 @@ mod tests {
     fn an_arithmetic_operator_becomes_a_switch_of_its_expression() {
         let (text, _) = render_rewrites("fn f(a: u8) -> u8 { a + 1 }");
         assert!(
-            text.contains("_ => ({ (match ID { M2 => (a - 1), _ => (a + 1) }) })"),
+            text.contains("_ => ({ (match ID { M2 => (a - 1), M3 => (a * 1), _ => (a + 1) }) })"),
             "{text}"
         );
     }
