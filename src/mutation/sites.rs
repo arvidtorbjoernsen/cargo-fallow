@@ -84,6 +84,8 @@ pub struct Site {
     pub shape: Shape,
     /// The mutants of the site.
     pub mutants: Vec<Mutant>,
+    /// The items around the site, as [`item_of`] gives them.
+    pub item: String,
     /// True when a `cfg` attribute other than `cfg(test)` is on an enclosing
     /// item. Then the build can skip the site, and no compile checks it.
     pub under_cfg: bool,
@@ -208,6 +210,8 @@ struct Pending {
     under_cfg: bool,
     /// The enclosing items, as in [`scope_of`].
     scope: String,
+    /// The enclosing items, as in [`item_of`].
+    item: String,
 }
 
 struct Walk<'a> {
@@ -289,6 +293,7 @@ impl Walk<'_> {
             group: grouping(binary.syntax(), replacements[0]),
             under_cfg,
             scope: scope_of(binary.syntax()),
+            item: item_of(binary.syntax()),
         });
     }
 
@@ -313,6 +318,7 @@ impl Walk<'_> {
             group: None,
             under_cfg,
             scope: scope_of(condition.syntax()),
+            item: item_of(condition.syntax()),
         });
     }
 
@@ -428,6 +434,7 @@ impl Walk<'_> {
                     ..self.offsets.original(site.range.end),
                 shape: site.shape,
                 mutants,
+                item: site.item.clone(),
                 under_cfg: site.under_cfg,
                 origin: None,
             });
@@ -436,16 +443,33 @@ impl Walk<'_> {
     }
 }
 
-/// The items around a node, outermost first: modules, traits, impl blocks and
-/// functions. A mutant id holds this text, so a new site with the same text in another
-/// function does not change the id of a mutant.
+/// The inline modules, traits, impl blocks and functions around a node, outermost first.
+/// A mutant id holds this text, so a new site with the same text in another function does
+/// not change the id. A change of this text changes each saved id.
 pub fn scope_of(node: &SyntaxNode) -> String {
-    let compact = |node: &SyntaxNode| -> String {
-        node.text()
-            .to_string()
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect()
+    enclosing_items(node, "", |of, target| format!("impl {of} for {target}"))
+}
+
+/// The items of [`scope_of`] for the report, in the form of the source: `impl Clock for
+/// Fake/fn now`, or `impl Fake/fn new` for an impl block without a trait.
+pub fn item_of(node: &SyntaxNode) -> String {
+    enclosing_items(node, " ", |of, target| {
+        if of.is_empty() {
+            format!("impl {target}")
+        } else {
+            format!("impl {of} for {target}")
+        }
+    })
+}
+
+/// `gap` replaces each run of whitespace in a type. `block` writes an impl block from
+/// its trait, empty for an impl block without one, and its type.
+fn enclosing_items(node: &SyntaxNode, gap: &str, block: fn(&str, &str) -> String) -> String {
+    let text = |ty: Option<ast::Type>| -> String {
+        ty.map_or_else(String::new, |ty| ty.syntax().text().to_string())
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(gap)
     };
     let mut parts: Vec<String> = node
         .ancestors()
@@ -460,13 +484,7 @@ pub fn scope_of(node: &SyntaxNode) -> String {
                 return Some(format!("trait {}", plain_name(&item.name()?)));
             }
             let item = ast::Impl::cast(ancestor)?;
-            let target = item
-                .self_ty()
-                .map_or_else(String::new, |ty| compact(ty.syntax()));
-            let of = item
-                .trait_()
-                .map_or_else(String::new, |ty| compact(ty.syntax()));
-            Some(format!("impl {of} for {target}"))
+            Some(block(&text(item.trait_()), &text(item.self_ty())))
         })
         .collect();
     parts.reverse();
@@ -1015,6 +1033,17 @@ mod tests {
         assert_ne!(first[0], 0);
         assert_eq!(ids("fn g() {}\nfn f(a: u8) -> bool { a == 1 }"), first);
         assert_ne!(moved, first, "the id reads the site text");
+    }
+
+    #[test]
+    fn the_item_names_an_impl_block_as_the_source_writes_it() {
+        for (block, item) in [
+            ("impl A", "impl A/fn f"),
+            ("impl T<'a> for &'a\n    A", "impl T<'a> for &'a A/fn f"),
+        ] {
+            let source = format!("{block} {{ fn f(&self) -> bool {{ self.0 == 1 }} }}");
+            assert_eq!(file(&source).sites[0].item, item);
+        }
     }
 
     #[test]

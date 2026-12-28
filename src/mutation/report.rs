@@ -29,6 +29,10 @@ pub struct MutantRow {
     pub operator: &'static str,
     /// The file, relative to the workspace root.
     pub file: String,
+    /// The items around the mutant in its file, outermost first: inline modules, traits,
+    /// impl blocks and functions, for example `impl Clock for Fake/fn now` or
+    /// `impl Fake/fn new`. Empty outside these items.
+    pub item: String,
     /// The line in the original file, from 1.
     pub line: usize,
     /// The column in the original file, from 1, in bytes.
@@ -656,6 +660,7 @@ mod tests {
             tier: Tier::Schema,
             operator: "o",
             file: file.to_owned(),
+            item: String::new(),
             line: 1,
             column: 1,
             original: "a".to_owned(),
