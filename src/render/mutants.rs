@@ -589,6 +589,7 @@ mod tests {
             tests_run: 1,
             doctests_run: 0,
             no_line_data: false,
+            accepted: false,
             covering: None,
             actions: Vec::new(),
         }

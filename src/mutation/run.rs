@@ -132,7 +132,8 @@ pub struct Options {
     pub exclude: Vec<String>,
     /// The ref of `--in-diff`.
     pub in_diff: Option<String>,
-    /// The gate flags.
+    /// The gate flags of `--fail-on-survivors`, `--fail-on-timeout`,
+    /// `--fail-on-no-coverage` and `--allow-no-coverage`.
     pub gates: GateFlags,
     /// The id of `--inspect`.
     pub inspect: Option<String>,
@@ -415,6 +416,7 @@ impl<'a> Run<'a> {
         let (options, member, changed) = (self.options, self.member, self.changed);
         let inspect = inspect_command(options, &member.name);
         for row in &mut rows {
+            options.gates.accept(row);
             row.actions = actions_for(row, &inspect);
         }
         let summary = Summary::of(&rows);
