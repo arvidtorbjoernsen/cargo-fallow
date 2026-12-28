@@ -1220,7 +1220,9 @@ fn build_mutation(args: MutationArgs, resolved: ResolvedGlobal) -> Result<Parsed
         files: args.files,
         exclude: args.exclude,
         in_diff,
-        fail_on_survivors,
+        gates: crate::mutation::report::GateFlags {
+            survivors: fail_on_survivors,
+        },
         inspect: args.inspect,
         no_build: args.no_build,
         list: args.list,
@@ -1944,14 +1946,14 @@ mod tests {
         let Parsed::Mutation(default_opts) = parse(&os(&["cargo-fallow", "mutation"])) else {
             panic!("valid mutation args");
         };
-        assert!(default_opts.fail_on_survivors);
+        assert!(default_opts.gates.survivors);
 
         let Parsed::Mutation(report_only) =
             parse(&os(&["cargo-fallow", "mutation", "--report-only"]))
         else {
             panic!("valid mutation --report-only args");
         };
-        assert!(!report_only.fail_on_survivors);
+        assert!(!report_only.gates.survivors);
     }
 
     #[test]
