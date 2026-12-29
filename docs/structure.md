@@ -209,6 +209,8 @@ these cases:
 - a module of an item, or a module around it, has a macro call or an
   `include!` call at the level of the items, because the graph does not see
   the items that such a call makes,
+- an `extern` block or an import that is not `pub` gives the same name in a
+  module of the lookup, because the graph has no item for such a name,
 - a bare name, because a local item or a binding can shadow it,
 - a glob import of the workspace in a module of the lookup can give the same
   name, because an item hides a name of a glob only in the builds that

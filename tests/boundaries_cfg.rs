@@ -385,3 +385,17 @@ fn a_module_gives_credit_only_to_a_path_that_names_it() {
         "{report:#}"
     );
 }
+
+#[test]
+fn a_name_without_an_item_gives_credit() {
+    // An `extern` block gives `id`, and an import that is not `pub` gives `copy`.
+    let lib = "mod sys {\n    #[cfg(test)]\n    pub(crate) use std::mem::take as copy;\n    #[cfg(not(test))]\n    pub fn copy() {}\n    #[cfg(not(test))]\n    pub fn id() {}\n    #[cfg(not(test))]\n    pub fn other() {}\n    #[cfg(test)]\n    unsafe extern \"C\" {\n        pub safe fn id();\n    }\n}\n#[cfg(test)]\nfn uses() {\n    crate::sys::id();\n    crate::sys::copy(&mut 1);\n    crate::sys::other();\n}\n";
+    let dir = workspace(TWO_BUILDS, &[("src/lib.rs", lib)]);
+    let (_, report) = boundaries(&dir);
+    let line = line_of(lib, "crate::sys::other");
+    assert_eq!(
+        places(&report),
+        [format!("src/lib.rs:{line}")],
+        "{report:#}"
+    );
+}

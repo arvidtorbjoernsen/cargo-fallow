@@ -320,6 +320,9 @@ pub struct Graph {
     /// The modules with a macro call or an `include!` call at the level of
     /// the items. Such a module can have items that the graph does not see.
     pub macro_modules: BTreeSet<ModuleId>,
+    /// The names that the `extern` blocks of each module declare. They are no
+    /// items of the graph.
+    pub extern_names: FxHashMap<ModuleId, FxHashSet<String>>,
     /// The crates with an extra file read through `include!` or a macro- or
     /// block-declared module.
     pub including_crates: BTreeSet<CrateId>,
@@ -860,6 +863,7 @@ fn add_file(
         graph.modules[module].allow_dead = true;
     }
     let ids = add_items(graph, &mut modules, context.krate, &file, file_id);
+    add_extern_names(graph, &mut modules, &file.facts);
     for path in item_macro_paths(&modules.base, &file.facts) {
         let module = module_id(graph, modules.by_path, &path);
         graph.macro_modules.insert(module);
@@ -964,6 +968,7 @@ fn add_included_file(
             cfg: &included.site.cfg,
         },
     );
+    add_extern_names(graph, &mut inc_modules, &included.facts);
     for path in item_macro_paths(&inc_modules.base, &included.facts) {
         let module = module_id(graph, inc_modules.by_path, &path);
         graph.macro_modules.insert(module);
@@ -1155,6 +1160,18 @@ impl FileModules<'_> {
         let module = module_id(graph, self.by_path, &path);
         self.last = Some((inline.clone(), module));
         module
+    }
+}
+
+/// Adds the names that the `extern` blocks of one file declare.
+fn add_extern_names(graph: &mut Graph, modules: &mut FileModules<'_>, facts: &FileFacts) {
+    for (inline, name) in &facts.extern_names {
+        let module = modules.inline(graph, inline);
+        graph
+            .extern_names
+            .entry(module)
+            .or_default()
+            .insert(name.clone());
     }
 }
 

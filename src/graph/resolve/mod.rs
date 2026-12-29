@@ -159,6 +159,8 @@ pub struct PathResolution {
     pub through: Vec<ItemId>,
     /// The first import that supplies a segment of the written path.
     pub via: Option<usize>,
+    /// Each module that the path looks a name up in, with that name.
+    pub lookups: Vec<(ModuleId, String)>,
     /// True when the path resolved to its end.
     pub exact: bool,
     /// True when the first name is not in scope, so the resolver guessed it.
@@ -630,6 +632,11 @@ impl<'g> Resolver<'g> {
                 .lookups
                 .iter()
                 .find_map(|&(module, name)| self.import_of(module, name)),
+            lookups: trail
+                .lookups
+                .iter()
+                .map(|&(module, name)| (module, name.to_owned()))
+                .collect(),
             exact: class == Class::Exact,
             guessed,
             ..PathResolution::default()

@@ -396,6 +396,9 @@ pub struct FileFacts {
     /// The module files that a block declares, each with a reference at its
     /// place. The modules are no items of the graph.
     pub block_modules: Vec<(ModuleDecl, RawRef)>,
+    /// The names that `extern` blocks declare, each with the inline modules
+    /// around it. They are no items of the graph.
+    pub extern_names: Vec<(SharedList, String)>,
 }
 
 /// The path of a documentation file in an `include_str!` call.
@@ -689,6 +692,7 @@ impl<'a> Walker<'a> {
             SyntaxKind::RECORD_EXPR_FIELD_LIST => self.record_spread(node),
             SyntaxKind::MACRO_CALL => self.macro_call(node),
             SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF => self.macro_def(node),
+            SyntaxKind::EXTERN_ITEM_LIST => self.extern_names(node),
             _ => self.plain_item(node),
         }
     }
@@ -1017,22 +1021,28 @@ impl<'a> Walker<'a> {
         flags
     }
 
+    /// The names that an `extern` block declares.
+    fn extern_names(&mut self, list: &SyntaxNode) {
+        if self.in_local_scope() {
+            return;
+        }
+        for item in list.children().filter_map(ast::AnyHasName::cast) {
+            if let Some(name) = item.name() {
+                let declared = (self.inline.clone(), plain_name(&name));
+                self.facts.extern_names.push(declared);
+            }
+        }
+    }
+
     fn plain_item(&mut self, node: &SyntaxNode) {
         if self.in_local_scope() {
             return;
         }
-        let in_block = node.parent().is_some_and(|parent| {
-            matches!(
-                parent.kind(),
-                SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST | SyntaxKind::ASSOC_ITEM_LIST
-            )
-        });
-        if !in_block {
-            return;
-        }
-        let in_assoc = node
-            .parent()
-            .is_some_and(|parent| parent.kind() == SyntaxKind::ASSOC_ITEM_LIST);
+        let in_assoc = match node.parent().map(|parent| parent.kind()) {
+            Some(SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST) => false,
+            Some(SyntaxKind::ASSOC_ITEM_LIST) => true,
+            _ => return,
+        };
         let kind = match node.kind() {
             SyntaxKind::FN if in_assoc => ItemKind::Method,
             SyntaxKind::FN => ItemKind::Function,
