@@ -590,11 +590,8 @@ fn size_ignores_git_variables_that_point_to_another_repository() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn size_staged_in_a_hook_reads_the_index_of_the_commit() {
-    use std::os::unix::fs::PermissionsExt;
-
     let fixture = committed();
     let report_path = fixture.root().join(".git/size-report.json");
     let hook = fixture.root().join(".git/hooks/pre-commit");
@@ -604,7 +601,8 @@ fn size_staged_in_a_hook_reads_the_index_of_the_commit() {
         "#!/bin/sh\nexec \"$FALLOW_BIN\" fallow health --only-rules size --staged --format json --quiet > \"$FALLOW_REPORT\"\n",
     )
     .expect("write the hook");
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("make the hook run");
+    #[cfg(unix)]
+    fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
 
     let core = fs::read_to_string(fixture.root().join("crates/core/src/lib.rs")).expect("read");
     fixture.write(
@@ -1010,6 +1008,7 @@ fn size_on_a_shallow_clone_names_the_fetch_in_the_help() {
     );
 }
 
+/// Unix only: a command argument on Windows cannot hold these bytes.
 #[cfg(unix)]
 #[test]
 fn size_skips_a_staged_path_that_is_not_utf8_and_checks_the_rest() {

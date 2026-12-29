@@ -12,6 +12,10 @@ use assert_cmd::Command;
 use serde_json::Value;
 use tempfile::TempDir;
 
+#[path = "support/sh_program.rs"]
+mod sh_program;
+use sh_program::sh_program;
+
 /// `fuzzed` has a use in its own crate and a use in the fuzz target.
 /// `helper` has only a use in its own crate.
 const CORE: &str =
@@ -162,24 +166,18 @@ fn a_consumer_manifest_that_does_not_exist_is_an_error() {
 
 /// The `fix` guard also checks each consumer workspace, before and after the
 /// edits.
-#[cfg(unix)]
 #[test]
 fn fix_checks_the_consumer_workspace_too() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let dir = workspace("fuzz", "");
     let real = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let log = dir.path().join("checks.log");
-    let script = dir.path().join("fake-cargo");
-    fs::write(
-        &script,
-        format!(
+    let script = sh_program(
+        &dir.path().join("fake-cargo"),
+        &format!(
             "#!/bin/sh\nif [ \"$1\" = check ] || [ \"$2\" = check ]; then\n  echo \"$@\" >> '{log}'\n  exit 0\nfi\nexec '{real}' \"$@\"\n",
             log = log.display()
         ),
-    )
-    .expect("write the script");
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("make it executable");
+    );
     let output = Command::cargo_bin("cargo-fallow")
         .expect("the binary exists")
         .current_dir(dir.path())
@@ -192,7 +190,12 @@ fn fix_checks_the_consumer_workspace_too() {
     let report: Value = serde_json::from_str(&stdout).expect("stdout is JSON");
     assert_eq!(report["total_fixed"], 1, "{report:#}");
     let calls = fs::read_to_string(&log).expect("read the log");
-    let consumer = calls
+    let paths = if cfg!(windows) {
+        calls.replace('\\', "/")
+    } else {
+        calls.clone()
+    };
+    let consumer = paths
         .lines()
         .filter(|line| line.contains("fuzz/Cargo.toml"))
         .count();
@@ -240,24 +243,18 @@ fn a_use_inside_fuzz_target_counts() {
 /// A fake cargo for `fix`. A `check` of the consumer runs `consumer`, and a
 /// `check` of the workspace runs `own`. Each other command runs the real
 /// cargo.
-#[cfg(unix)]
 fn fake_cargo(dir: &TempDir, consumer: &str, own: &str) -> String {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let real = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-    let script = dir.path().join("fake-cargo");
-    fs::write(
-        &script,
-        format!(
-            "#!/bin/sh\nif [ \"$1\" = check ] || [ \"$2\" = check ]; then\n  case \"$*\" in\n    *fuzz/Cargo.toml*) {consumer} ;;\n    *) {own} ;;\n  esac\nfi\nexec '{real}' \"$@\"\n"
+    let separator = if cfg!(windows) { r"[/\\]" } else { "/" };
+    let script = sh_program(
+        &dir.path().join("fake-cargo"),
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = check ] || [ \"$2\" = check ]; then\n  case \"$*\" in\n    *fuzz{separator}Cargo.toml*) {consumer} ;;\n    *) {own} ;;\n  esac\nfi\nexec '{real}' \"$@\"\n"
         ),
-    )
-    .expect("write the script");
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("make it executable");
+    );
     script.to_str().expect("the path is UTF-8").to_owned()
 }
 
-#[cfg(unix)]
 fn fix(dir: &TempDir, cargo: &str) -> (Option<i32>, String, String) {
     let output = Command::cargo_bin("cargo-fallow")
         .expect("the binary exists")
@@ -275,7 +272,6 @@ fn fix(dir: &TempDir, cargo: &str) -> (Option<i32>, String, String) {
 
 /// A consumer that does not build before the edits gets a warning, and
 /// `fix` still applies the edits of the workspace.
-#[cfg(unix)]
 #[test]
 fn a_consumer_that_does_not_build_gets_a_warning() {
     let dir = workspace("fuzz", "");
@@ -294,7 +290,6 @@ fn a_consumer_that_does_not_build_gets_a_warning() {
 
 /// A failed run writes back the `Cargo.lock` of the consumer too: a lock
 /// file that the check made goes again.
-#[cfg(unix)]
 #[test]
 fn a_failed_run_removes_the_lock_file_that_the_consumer_check_made() {
     let dir = workspace("fuzz", "");
