@@ -16,8 +16,6 @@ use serde_json::{Value, json};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 const PUBLISHED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/output-schema.json");
-/// Set this variable to write the generated schema to the published file.
-const UPDATE: &str = "CARGO_FALLOW_UPDATE_SCHEMA";
 
 fn binary() -> Command {
     let mut command = Command::cargo_bin("cargo-fallow").expect("find the binary");
@@ -42,13 +40,10 @@ fn schema() -> Value {
 fn the_published_schema_equals_the_generated_schema() {
     // The file is the exact output of `cargo fallow schema`.
     let text = generated();
-    if std::env::var_os(UPDATE).is_some() {
-        fs::write(PUBLISHED, &text).expect("write the published schema");
-    }
     let published = fs::read_to_string(PUBLISHED).expect("read docs/output-schema.json");
     assert!(
         published == text,
-        "docs/output-schema.json differs from `cargo fallow schema`. Run the tests with {UPDATE}=1 to write it."
+        "docs/output-schema.json differs from `cargo fallow schema`. See the update command in `docs/output.md`."
     );
 }
 
@@ -250,6 +245,9 @@ fn each_report_of_the_structure_fixture_validates() {
             "deps-trace",
             vec!["dead-code", "--trace-dependency", "core"],
         ),
+        ("inspect", vec!["inspect", "--symbol", "core::branchy"]),
+        ("guard", vec!["guard", "crates/app/src/new.rs"]),
+        ("path-trace", vec!["trace", "--path", "app", "core"]),
         ("architecture", vec!["architecture"]),
         ("health", vec!["health", "--base", "main"]),
         ("health", vec!["health", "--staged"]),

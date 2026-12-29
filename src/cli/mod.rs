@@ -1,5 +1,8 @@
 //! The command-line interface.
 
+mod duplication;
+mod lookup;
+
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -26,6 +29,8 @@ const CARGO_SUBCOMMAND: &str = "fallow";
 /// The result of argument parsing.
 #[derive(Debug)]
 pub enum Parsed {
+    /// Inspect a target, list boundary rules or find an import route.
+    Lookup(Box<crate::check::lookup::Options>),
     /// Run bare combined analysis, `dead-code`, or `health`.
     Run(Box<crate::check::Options>),
     /// Run `dead-code --trace <CRATE::PATH>`.
@@ -354,6 +359,16 @@ impl GlobalArgs {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Show items, references, complexity, hotspots and active findings.
+    Inspect(lookup::InspectArgs),
+    /// List the architecture rules for existing or proposed files.
+    Guard {
+        /// File paths relative to the workspace root.
+        #[arg(required = true, value_name = "FILE")]
+        files: Vec<String>,
+    },
+    /// Trace a symbol, a dependency, a clone group or an import path.
+    Trace(lookup::TraceArgs),
     /// Analyze unused dependencies, unused `.rs` files, and overly broad
     /// visibility (`pub` / `pub(crate)`).
     #[command(name = "dead-code")]
@@ -756,7 +771,7 @@ fn build_parsed(cli: Cli, explicit_format: bool) -> Result<Parsed, CliError> {
             resolved,
         ),
         Some(Command::DeadCode(args)) => Ok(build_dead_code(args, resolved)),
-        Some(Command::Duplication(args)) => build_duplication(args, resolved),
+        Some(Command::Duplication(args)) => duplication::build_duplication(args, resolved),
         Some(Command::Architecture(args)) => Ok(build_architecture(args, resolved)),
         Some(Command::Health(args)) => Ok(build_health(args, resolved)),
         Some(Command::Mutation(args)) => build_mutation(*args, resolved),
@@ -771,6 +786,11 @@ fn build_utility(
     explicit_format: bool,
 ) -> Result<Parsed, CliError> {
     match command {
+        Command::Inspect(args) => lookup::inspect(args, resolved),
+        Command::Guard { files } => {
+            lookup::build(crate::check::lookup::Request::Guard(files), resolved)
+        }
+        Command::Trace(args) => lookup::trace(args, resolved),
         Command::Explain(args) => {
             require_human_or_json(resolved.format, "explain")?;
             Ok(Parsed::Explain {
@@ -1012,82 +1032,6 @@ fn build_dead_code(args: DeadCodeArgs, resolved: ResolvedGlobal) -> Parsed {
     } else {
         Parsed::Run(Box::new(options))
     }
-}
-
-fn parse_duplication_mode(raw: &str) -> Result<crate::structure::dupes::Mode, CliError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "exact" => Ok(crate::structure::dupes::Mode::Exact),
-        "structural" => Ok(crate::structure::dupes::Mode::Structural),
-        "loose" => Ok(crate::structure::dupes::Mode::Loose),
-        legacy @ ("strict" | "mild") => Err(CliError::new(
-            ErrorCode::InvalidArgument,
-            format!("duplication mode `{legacy}` was removed"),
-        )
-        .with_help("Use `--mode exact`.")),
-        "weak" => Err(CliError::new(
-            ErrorCode::InvalidArgument,
-            "duplication mode `weak` was removed",
-        )
-        .with_help(
-            "Use `--mode exact` with `ignore-string-values = true` in `[workspace.metadata.fallow.duplication]`.",
-        )),
-        "semantic" => Err(CliError::new(
-            ErrorCode::InvalidArgument,
-            "duplication mode `semantic` was removed",
-        )
-        .with_help("Use `--mode loose`.")),
-        other => Err(CliError::new(
-            ErrorCode::InvalidArgument,
-            format!("unknown duplication mode `{other}`"),
-        )
-        .with_help("Valid modes: exact, structural, loose.")),
-    }
-}
-
-fn build_duplication(args: DuplicationArgs, resolved: ResolvedGlobal) -> Result<Parsed, CliError> {
-    let ResolvedGlobal {
-        global,
-        format,
-        quiet,
-        gate_policy,
-        cargo_flags,
-        scope,
-    } = resolved;
-    let ignore_imports = if args.ignore_imports {
-        Some(true)
-    } else if args.no_ignore_imports {
-        Some(false)
-    } else {
-        None
-    };
-    let mode = args
-        .mode
-        .as_deref()
-        .map(parse_duplication_mode)
-        .transpose()?;
-    let clones = CloneSearch {
-        mode,
-        min_tokens: args.min_tokens,
-        min_lines: args.min_lines,
-        min_occurrences: args.min_occurrences,
-        skip_local: args.skip_local,
-        ignore_imports,
-        threshold: args.threshold,
-        production: global.production_override(),
-    };
-    let rule_filter = rule_filter_of(RuleSurface::Duplication, args.rules);
-    Ok(Parsed::Duplication {
-        manifest_path: global.manifest_path,
-        format,
-        quiet,
-        scope,
-        cargo_flags,
-        rule_filter,
-        gate_policy,
-        fail_on_parse_error: global.fail_on_parse_error,
-        clones,
-        trace: args.trace,
-    })
 }
 
 fn build_health(args: HealthSubArgs, resolved: ResolvedGlobal) -> Parsed {

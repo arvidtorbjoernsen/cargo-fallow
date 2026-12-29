@@ -147,6 +147,7 @@ fn run_cli(args: Vec<OsString>) -> ExitCode {
 
 fn run_utility(parsed: Parsed) -> u8 {
     match parsed {
+        Parsed::Lookup(options) => exit_code(check::lookup::run(&options), options.format),
         Parsed::PreciseWorker(args) => visibility::precise::run_worker_command(&args),
         Parsed::Init(args) => exit_code(init::run(&args), args.format),
         Parsed::Doctor(args) => exit_code(doctor::run(&args), args.format),
@@ -181,7 +182,10 @@ fn run_utility(parsed: Parsed) -> u8 {
 }
 
 fn write_schema() -> u8 {
-    match console::write_stdout(schema::text().trim_end()) {
+    match schema::text()
+        .map_err(std::io::Error::other)
+        .and_then(|text| console::write_stdout(&text))
+    {
         Ok(()) => EXIT_OK,
         Err(err) => {
             render::error::emit(&CliError::output(&err), Format::Human);

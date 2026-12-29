@@ -87,7 +87,8 @@ a short summary.
 
 Each static check, `check`, `api` and `mutants` have the `compact`, `markdown`,
 `github-annotations` and `github-summary` formats. The other commands do not
-have them. `--trace`, `mutants --inspect` and `mutants --from-report` have only
+have them. `inspect`, `guard`, `trace`, `--trace`, `mutation --inspect` and
+`mutation --from-report` have only
 `human` and `json`, and exit 2 with another format. A `mutants --list` run has
 no findings, so these formats show no mutant.
 
@@ -157,7 +158,8 @@ formats, it writes the error to stderr.
   each report (`combined`, `dead-code`, `health`, `deps`, `fix`, `visibility`,
   `files`, `architecture`, `size`, `complexity`, `duplication`, `api`,
   `mutation`, `explain` and `init`). The schema also defines these documents.
-  - The `--trace` reports use `visibility-trace`, `deps-trace` and
+  - [File and symbol lookups](lookup.md) use `inspect` and `guard`.
+  - [Traces](trace.md) use `path-trace`, `visibility-trace`, `deps-trace` and
     `duplication-trace`.
   - `mutation --inspect` uses `mutation-inspect`.
   - `tests map` and `tests select` use `tests-map` and `tests-select`.
@@ -180,9 +182,17 @@ formats, it writes the error to stderr.
     `enabled` is `true`, and `version` is the version of its `ra_ap_*` crates.
 - When a change removes a field or changes the type of a field, the
   maintainers increment the `schema_version` of that report.
-- A test generates the schema and compares it with the file. When a report
-  changes and the schema file does not, CI fails. To write the file again, run
-  the tests with `CARGO_FALLOW_UPDATE_SCHEMA=1`.
+- The CLI embeds the schema definitions to keep the binary small.
+  A test derives the definitions from the Rust report types.
+  It checks the embedded definitions and the published schema.
+  A separate test checks the exact output of `cargo fallow schema`.
+
+After a change to a report type, update the schema and check the CLI output.
+
+```bash
+CARGO_FALLOW_UPDATE_SCHEMA=1 cargo test --locked --lib the_embedded_definitions_match_the_report_types
+cargo test --locked --test schema
+```
 
 ## Explain a rule
 
