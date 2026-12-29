@@ -20,9 +20,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{Finding, Kind, invalid, package_of};
 use crate::attrs::split_list;
 use crate::error::CliError;
-use crate::graph::extract::{Binding, Origin, UNKNOWN_CFG};
+use crate::graph::extract::{Binding, ItemKind, Origin, UNKNOWN_CFG, Vis};
 use crate::graph::resolve::{Class, PathResolution, Resolver, Source};
-use crate::graph::{CrateId, Graph, ItemId, ModuleId};
+use crate::graph::{CrateId, Graph, ImportScope, ItemId, ModuleId};
 use crate::structure::config::CfgRule;
 use crate::structure::report::Action;
 use crate::workspace::Workspace;
@@ -179,7 +179,7 @@ struct Site {
     target: String,
     /// The conditions of the code.
     conditions: Vec<String>,
-    /// The conditions of each target.
+    /// The conditions of each target, and of each other source of its name.
     items: Vec<Vec<String>>,
 }
 
@@ -200,15 +200,22 @@ fn sites(graph: &Graph, resolver: &Resolver<'_>) -> Vec<Site> {
             continue;
         }
         let mut resolved = resolved_path(graph, resolver, source, index);
-        // No item or import can hide these words, so they give no doubt.
-        resolved
-            .lookups
-            .retain(|(_, name)| !matches!(name.as_str(), "crate" | "self" | "super"));
-        if !doubt.sure(graph, krate, &items, &resolved.lookups) {
+        drop_keywords(&mut resolved);
+        let Some(others) = doubt.other_sources(graph, krate, &items, &resolved.lookups) else {
+            continue;
+        };
+        // The check for doubt reads the modules of these items, so it is first.
+        drop_items_on_the_way(graph, &resolved, &mut items, |item| {
+            doubt.reexport_is_sure(graph, resolver, krate, item)
+        });
+        // A re-export credits its own item, which is not its target.
+        if source == 0 {
+            items.retain(|&item| Some(item) != graph.imports[index].item);
+        }
+        // Each build compiles a crate root.
+        if items.is_empty() {
             continue;
         }
-        // The check for doubt reads the lookups of these modules, so it is first.
-        drop_modules_on_the_way(graph, &resolved, &mut items);
         let Some((module, own, path, line)) = place(graph, source, index) else {
             continue;
         };
@@ -219,7 +226,7 @@ fn sites(graph: &Graph, resolver: &Resolver<'_>) -> Vec<Site> {
             &doubt.shared,
             &mut modules,
         ));
-        let targets = items
+        let mut targets: Vec<Vec<String>> = items
             .iter()
             .map(|&item| {
                 let mut list = graph.items[item].cfg.to_vec();
@@ -233,6 +240,16 @@ fn sites(graph: &Graph, resolver: &Resolver<'_>) -> Vec<Site> {
                 list
             })
             .collect();
+        for (module, own) in others {
+            let mut list = own.to_vec();
+            list.extend_from_slice(module_conditions(
+                graph,
+                module,
+                &doubt.shared,
+                &mut modules,
+            ));
+            targets.push(list);
+        }
         sites.push(Site {
             path: path.clone(),
             line,
@@ -269,29 +286,42 @@ fn resolved_path(
         })
 }
 
-/// Removes each module that only leads to another item of the group. A path
-/// credits the modules on its way, and a build can compile such a module but
-/// not the item in it. The conditions of an item include those of the modules
-/// around it. A module that the path names stays: after `pub use spawn::spawn`,
-/// the path `crate::spawn` names the module and the function in it.
-fn drop_modules_on_the_way(graph: &Graph, path: &PathResolution, items: &mut Vec<ItemId>) {
+/// Removes the lookups of the path keywords. No item and no import can hide
+/// these words, so they give no doubt.
+fn drop_keywords(path: &mut PathResolution) {
+    path.lookups
+        .retain(|(_, name)| !matches!(name.as_str(), "crate" | "self" | "super"));
+}
+
+/// Removes each module and re-export that only leads to another item. A path
+/// credits the items on its way, and a build can compile such an item but not
+/// the target. An item that the path names stays: after `pub use spawn::spawn`,
+/// the path `crate::spawn` names the module and the function in it. A
+/// re-export without a sure target stays too: it can be the only item that a
+/// build compiles.
+fn drop_items_on_the_way(
+    graph: &Graph,
+    path: &PathResolution,
+    items: &mut Vec<ItemId>,
+    reexport_is_sure: impl Fn(ItemId) -> bool,
+) {
     let children = path
         .items
         .iter()
         .filter_map(|&item| graph.items[item].child_module);
     let named: FxHashSet<ModuleId> = path.modules.iter().copied().chain(children).collect();
-    let around: FxHashSet<ModuleId> = items
-        .iter()
-        .flat_map(|&item| {
-            std::iter::successors(Some(graph.items[item].module), |&module| {
-                graph.modules[module].parent
-            })
-        })
-        .collect();
-    items.retain(|&item| {
-        graph.items[item]
-            .child_module
-            .is_none_or(|child| named.contains(&child) || !around.contains(&child))
+    items.retain(|item| {
+        let step = match graph.items[*item].kind {
+            ItemKind::Module => true,
+            ItemKind::Use => reexport_is_sure(*item),
+            _ => false,
+        };
+        !step
+            || !path.through.contains(item)
+            || path.items.contains(item)
+            || graph.items[*item]
+                .child_module
+                .is_some_and(|child| named.contains(&child))
     });
 }
 
@@ -387,6 +417,24 @@ enum Glob {
     Sources(Vec<ModuleId>, Vec<ItemId>),
 }
 
+/// The visibility and the conditions of a name with no item.
+type Hidden<'g> = (&'g Vis, &'g [String]);
+
+/// True when code in the module `from` can see a name of `module`. A
+/// `pub(in path)` counts as visible, because the path is not resolved here.
+fn sees(graph: &Graph, vis: &Vis, module: ModuleId, from: ModuleId) -> bool {
+    let scope = match vis {
+        Vis::Private => Some(module),
+        Vis::In(path) if path.len() == 1 && path[0] == "self" => Some(module),
+        Vis::Super => graph.modules[module].parent,
+        Vis::Public | Vis::Crate | Vis::In(_) => None,
+    };
+    scope.is_none_or(|scope| {
+        std::iter::successors(Some(from), |&inner| graph.modules[inner].parent)
+            .any(|around| around == scope)
+    })
+}
+
 /// The modules where the graph can miss an item or a declaration.
 struct Doubt<'g> {
     /// A macro call or an `include!` call at the level of the items can make
@@ -394,15 +442,17 @@ struct Doubt<'g> {
     macros: &'g BTreeSet<ModuleId>,
     /// The names that each module can have with no item of the graph: those of
     /// its `extern` blocks and of its imports that are not `pub`.
-    without_item: FxHashMap<ModuleId, FxHashSet<&'g str>>,
+    without_item: FxHashMap<(ModuleId, &'g str), Vec<Hidden<'g>>>,
+    /// The import of each named `pub` re-export.
+    reexports: FxHashMap<ItemId, usize>,
     /// Two `mod` declarations, for example under two exclusive `cfg`s, share
     /// one module of the graph.
     shared: FxHashSet<ModuleId>,
     /// The glob imports of each module. An item of the module hides a name of
-    /// a glob, so the glob can give the name in a build without the item. A
-    /// glob of a crate outside the workspace counts as a glob that gives no
-    /// name of the workspace: the syntax cannot read that crate.
-    globs: FxHashMap<ModuleId, Vec<Glob>>,
+    /// a glob, so the glob can give the name in a build without the item. The
+    /// syntax cannot read a crate outside the workspace. A glob of such a crate
+    /// can give any name when it is a re-export, and no name otherwise.
+    globs: FxHashMap<ModuleId, Vec<(Glob, &'g [String])>>,
     /// The names of the items of each module, indexed by [`ModuleId`].
     names: Vec<FxHashSet<&'g str>>,
     /// The variant names of each enum targeted by a glob import.
@@ -429,14 +479,21 @@ impl<'g> Doubt<'g> {
                 }
             }
         }
-        let mut without_item: FxHashMap<ModuleId, FxHashSet<&'g str>> = FxHashMap::default();
-        for (&module, declared) in &graph.extern_names {
-            let declared = declared.iter().map(String::as_str);
-            without_item.entry(module).or_default().extend(declared);
+        let mut without_item: FxHashMap<(ModuleId, &'g str), Vec<Hidden<'g>>> =
+            FxHashMap::default();
+        for (module, declared) in &graph.extern_names {
+            let names = without_item
+                .entry((*module, declared.name.as_str()))
+                .or_default();
+            names.push((&declared.vis, &declared.cfg));
         }
-        for import in graph.imports.iter().filter(|import| import.item.is_none()) {
-            if let Binding::Name(name) = &import.binding {
-                without_item.entry(import.module).or_default().insert(name);
+        for import in &graph.imports {
+            if import.item.is_none()
+                && import.scope != ImportScope::Block
+                && let Binding::Name(name) = &import.binding
+            {
+                let names = without_item.entry((import.module, name)).or_default();
+                names.push((&import.vis, &import.cfg));
             }
         }
         Self {
@@ -450,14 +507,30 @@ impl<'g> Doubt<'g> {
             names,
             variants_by_owner,
             without_item,
+            reexports: graph
+                .imports
+                .iter()
+                .enumerate()
+                .filter_map(|(index, import)| Some((import.item?, index)))
+                .collect(),
         }
     }
 
-    /// True when the module can have one of the names with no item.
-    fn has_without_item(&self, module: ModuleId, names: &[&str]) -> bool {
+    /// The conditions of each name with no item that code in the module `from`
+    /// can see in `module`.
+    fn hidden<'a>(
+        &'a self,
+        graph: &'a Graph,
+        module: ModuleId,
+        name: &'a str,
+        from: ModuleId,
+    ) -> impl Iterator<Item = &'g [String]> + 'a {
         self.without_item
-            .get(&module)
-            .is_some_and(|known| names.iter().any(|name| known.contains(name)))
+            .get(&(module, name))
+            .into_iter()
+            .flatten()
+            .filter(move |(vis, _)| sees(graph, vis, module, from))
+            .map(|&(_, cfg)| cfg)
     }
 
     /// True when a module or a module around it has a macro call or a shared
@@ -473,93 +546,136 @@ impl<'g> Doubt<'g> {
         false
     }
 
-    /// True when a glob import of the module can give one of the names.
-    fn glob_gives(&self, graph: &Graph, module: ModuleId, names: &[&str]) -> bool {
+    /// The conditions of each glob import of the module that can give the name.
+    fn globs_with<'a>(
+        &'a self,
+        graph: &'a Graph,
+        module: ModuleId,
+        name: &'a str,
+    ) -> impl Iterator<Item = &'g [String]> + 'a {
         self.globs
             .get(&module)
             .into_iter()
             .flatten()
-            .any(|glob| match glob {
+            .filter(move |(glob, _)| match glob {
                 Glob::Unknown => true,
                 Glob::Sources(modules, items) => {
                     modules.iter().any(|&source| {
                         self.globs.contains_key(&source)
                             || self.in_chain(graph, source)
-                            || self.has_without_item(source, names)
-                            || names.iter().any(|name| self.names[source].contains(*name))
+                            || self.hidden(graph, source, name, module).next().is_some()
+                            || self.names[source].contains(name)
                     }) || items.iter().any(|&owner| {
-                        self.variants_by_owner.get(&owner).is_some_and(|variants| {
-                            names.iter().any(|name| variants.contains(*name))
-                        })
+                        self.variants_by_owner
+                            .get(&owner)
+                            .is_some_and(|variants| variants.contains(name))
                     })
                 }
             })
+            .map(|&(_, cfg)| cfg)
     }
 
-    /// True when the graph surely sees each variant of the targets: each
-    /// target is in the crate of the code and is not a member of a type or a
-    /// trait, and no module of a lookup has a doubt. `cfg(test)` and the
+    /// The names of a lookup that the graph has no item for, each as its module
+    /// and its conditions. A build that can compile one of them gives credit.
+    /// `None` when the graph can miss a variant in each build: a target is in
+    /// another crate or is a member of a type or a trait, or a module of a
+    /// lookup has a macro call or a shared declaration. `cfg(test)` and the
     /// features are options of one crate and one package, so a target in
     /// another crate gives credit.
-    fn sure(
+    fn other_sources(
         &self,
         graph: &Graph,
         krate: CrateId,
         items: &[ItemId],
         lookups: &[(ModuleId, String)],
-    ) -> bool {
-        if !items.iter().all(|&item| {
+    ) -> Option<Vec<(ModuleId, &'g [String])>> {
+        let mut found = Vec::new();
+        for &item in items {
             let target = &graph.items[item];
-            target.krate == krate && target.parent.is_none()
-        }) || lookups
-            .iter()
-            .any(|(module, name)| self.has_without_item(*module, &[name]))
-        {
-            return false;
+            if target.krate != krate
+                || target.parent.is_some()
+                || self.in_chain(graph, target.child_module.unwrap_or(target.module))
+            {
+                return None;
+            }
+            // A path can reach an item through an import, so each module on
+            // the way to the item counts, with the name that it gives.
+            let around = std::iter::successors(Some(target), |inner| {
+                graph.modules[inner.module]
+                    .item
+                    .map(|around| &graph.items[around])
+            });
+            for inner in around {
+                let globs = self.globs_with(graph, inner.module, &inner.name);
+                found.extend(globs.map(|cfg| (inner.module, cfg)));
+            }
         }
-        let names: Vec<&str> = items
-            .iter()
-            .map(|&item| graph.items[item].name.as_str())
-            .chain(lookups.iter().map(|(_, name)| name.as_str()))
-            .collect();
-        items
-            .iter()
-            .flat_map(|&item| {
-                let target = &graph.items[item];
-                std::iter::once(target.module).chain(target.child_module)
-            })
-            .chain(lookups.iter().map(|(module, _)| *module))
-            .all(|module| !self.in_chain(graph, module) && !self.glob_gives(graph, module, &names))
+        for (module, name) in lookups {
+            if self.in_chain(graph, *module) {
+                return None;
+            }
+            let globs = self.globs_with(graph, *module, name);
+            let hidden = self.hidden(graph, *module, name, *module);
+            found.extend(globs.chain(hidden).map(|cfg| (*module, cfg)));
+        }
+        Some(found)
+    }
+
+    /// True when the graph surely sees each target of a re-export.
+    fn reexport_is_sure(
+        &self,
+        graph: &Graph,
+        resolver: &Resolver<'_>,
+        krate: CrateId,
+        item: ItemId,
+    ) -> bool {
+        let Some(&index) = self.reexports.get(&item) else {
+            return false;
+        };
+        let mut found = resolver.resolve_import(index);
+        drop_keywords(&mut found);
+        found.exact
+            && !found.outside
+            && !(found.items.is_empty() && found.modules.is_empty())
+            && self
+                .other_sources(graph, krate, &found.items, &found.lookups)
+                .is_some_and(|others| others.is_empty())
     }
 }
 
 /// The glob imports of each module and the enum owners they target.
 type GlobIndex<'g> = (
-    FxHashMap<ModuleId, Vec<Glob>>,
+    FxHashMap<ModuleId, Vec<(Glob, &'g [String])>>,
     FxHashMap<ItemId, FxHashSet<&'g str>>,
 );
 
 /// Collects each workspace glob import and prepares variant sets for its enum
 /// owners.
 fn collect_globs<'g>(graph: &'g Graph, resolver: &Resolver<'_>) -> GlobIndex<'g> {
-    let mut globs: FxHashMap<ModuleId, Vec<Glob>> = FxHashMap::default();
+    let mut globs: FxHashMap<ModuleId, Vec<(Glob, &'g [String])>> = FxHashMap::default();
     let mut variants_by_owner: FxHashMap<ItemId, FxHashSet<&'g str>> = FxHashMap::default();
     for (index, import) in graph.imports.iter().enumerate() {
-        if import.binding != Binding::Glob {
+        if import.binding != Binding::Glob || import.scope == ImportScope::Block {
             continue;
         }
         let (modules, items) = resolver.glob_sources(index);
-        let glob = if !modules.is_empty() || !items.is_empty() {
+        let reexport = import.vis != Vis::Private;
+        let known = !modules.is_empty() || !items.is_empty();
+        // A `cfg` can select a workspace source or an outside source.
+        let glob = if known && !(reexport && resolver.resolve_import(index).outside) {
             for &owner in &items {
                 variants_by_owner.entry(owner).or_default();
             }
             Glob::Sources(modules, items)
-        } else if in_workspace(graph, import) {
+        } else if reexport || in_workspace(graph, import) {
             Glob::Unknown
         } else {
             continue;
         };
-        globs.entry(import.module).or_default().push(glob);
+        globs
+            .entry(import.module)
+            .or_default()
+            .push((glob, &import.cfg));
     }
     (globs, variants_by_owner)
 }
