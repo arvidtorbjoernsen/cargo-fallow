@@ -199,7 +199,11 @@ fn sites(graph: &Graph, resolver: &Resolver<'_>) -> Vec<Site> {
         {
             continue;
         }
-        let resolved = resolved_path(graph, resolver, source, index);
+        let mut resolved = resolved_path(graph, resolver, source, index);
+        // No item or import can hide these words, so they give no doubt.
+        resolved
+            .lookups
+            .retain(|(_, name)| !matches!(name.as_str(), "crate" | "self" | "super"));
         if !doubt.sure(graph, krate, &items, &resolved.lookups) {
             continue;
         }

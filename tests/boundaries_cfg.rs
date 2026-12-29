@@ -375,7 +375,7 @@ fn t() {
 fn a_module_gives_credit_only_to_a_path_that_names_it() {
     // `crate::spawn` names the module and the function. `crate::spawn::spawn`
     // only goes through the module.
-    let lib = "mod spawn {\n    #[cfg(not(test))]\n    pub fn spawn() {}\n    pub fn other() {}\n}\n#[cfg(not(test))]\npub use spawn::spawn;\n#[cfg(test)]\nmod user {\n    use crate::spawn;\n    fn uses() {\n        spawn::other();\n        crate::spawn::spawn();\n    }\n}\n";
+    let lib = "mod spawn {\n    #[cfg(not(test))]\n    pub fn spawn() {}\n    pub fn other() {}\n}\n#[cfg(not(test))]\npub use spawn::spawn;\n#[cfg(test)]\nmod user {\n    use super::*;\n    use crate::spawn;\n    fn uses() {\n        spawn::other();\n        crate::spawn::spawn();\n    }\n}\n";
     let dir = workspace(TWO_BUILDS, &[("src/lib.rs", lib)]);
     let (_, report) = boundaries(&dir);
     let line = line_of(lib, "crate::spawn::spawn");
