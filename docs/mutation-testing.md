@@ -287,10 +287,23 @@ finds it (from the compiler error, or by bisection) and moves it to the rebuild
 tier. In the rebuild tier, a mutant that does not compile gets the status
 `compile_error`.
 
+Each round of the removal loop builds the unit tests and the integration tests
+with `cargo build --keep-going`, so one target with an error does not hide the
+errors of an independent target. When that build passes, `cargo test --no-run`
+confirms the result. A toolchain before Rust 1.74 has no `--keep-going`, so
+there the command uses only `cargo test --no-run`.
+
 The removal loop allows 15 full builds. If no error points to a mutant, the
-loop compiles prefixes of the candidate list to find the cause. These builds
-count only toward the total limit of 64 builds per loop. The report includes
-both types of build in `schema.round_log`.
+loop compiles a part of the candidates to find the cause, and halves that part
+in each build. If two or more functions have the errors, one build does this step
+in all of them at the same time. The loop then adds at most eight candidates, one
+at a time, to a schema that compiles. It removes each candidate that breaks that
+build, and it stops at the first candidate that does not. Else, the loop
+searches the whole candidate list for one mutant. If no part compiles, the loop
+compiles the schema with no mutant. When that build also fails, the search stops
+and no mutant gets the blame. These builds count only toward the total limit of
+80 builds per loop. The report includes both types of build in
+`schema.round_log`.
 
 `--tier schema` keeps only the type-safe operators. `--tier rebuild` runs only the
 other operators, as rebuilds. `--no-schema` runs each mutant as a rebuild.

@@ -1,24 +1,31 @@
 //! The removal loop: compile, remove the mutants that break the build, repeat.
 //!
 //! A compiler error span selects a mutant through the regions of the generated
-//! file. When no error span selects a mutant, a bisection in the style of the
-//! Stryker grouping finds one mutant that breaks the build: it compiles a prefix
-//! of the enabled mutants and halves the range until one mutant stays.
+//! file. When no error span selects a mutant, a bisection finds the cause: it
+//! compiles a prefix of the possible mutants and halves the range until one mutant
+//! stays. When each error is inside a function, one build does a step of the
+//! bisection in each of these functions. Else, the bisection goes over all mutants.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::ops::Range;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::mutation::files::{CrateFile, normalize};
 use crate::mutation::schema::{Mode, Owner, PROBE_PREFIX, Rendered, render};
+use crate::mutation::sites::{Site, function_ranges};
 
 /// The maximum number of full builds in one removal loop.
 pub const MAX_ROUNDS: u32 = 15;
 
-/// Bound the cost of repeated searches when no prefix compiles.
-const MAX_TOTAL_ROUNDS: u32 = 64;
+/// The maximum number of builds of both types in one removal loop. A search over 32
+/// mutants takes 5 builds, so this is enough for a search in 13 of the full rounds.
+const MAX_TOTAL_ROUNDS: u32 = 80;
+
+/// The maximum number of candidates that one search confirms.
+const MAX_CONFIRMED: usize = 8;
 
 /// One compiler error.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -208,11 +215,20 @@ pub struct LoopResult {
 
 /// Renders all files for one set of enabled mutants.
 pub fn render_all(files: &[CrateFile], enabled: &BTreeSet<u64>, mode: Mode) -> Vec<Rendered> {
-    let any = !enabled.is_empty();
+    render_files(files, enabled, !enabled.is_empty(), mode)
+}
+
+/// Renders all files. `helper` adds the helper module to each crate root.
+fn render_files(
+    files: &[CrateFile],
+    enabled: &BTreeSet<u64>,
+    helper: bool,
+    mode: Mode,
+) -> Vec<Rendered> {
     files
         .iter()
         .map(|file| {
-            let is_root = file.is_root && any;
+            let is_root = file.is_root && helper;
             render(&file.original, &file.found.sites, enabled, is_root, mode)
         })
         .collect()
@@ -259,7 +275,12 @@ where
             ..LoopResult::default()
         },
         round: 0,
-        compiled_prefix: BTreeSet::new(),
+        compiled: BTreeSet::new(),
+        aside: BTreeSet::new(),
+        last_cause: None,
+        by_function: true,
+        helper_checked: false,
+        functions: BTreeMap::new(),
     };
     state.run(&order)?;
     Ok(state.result)
@@ -270,8 +291,161 @@ struct LoopState<'a, B> {
     build: &'a mut B,
     result: LoopResult,
     round: u32,
-    /// The largest prefix that compiled and still has the same mutants.
-    compiled_prefix: BTreeSet<u64>,
+    /// The last set that compiled in a search and still has the same mutants.
+    compiled: BTreeSet<u64>,
+    /// The mutants that an error span of a trial selected. See [`Self::bisect`].
+    aside: BTreeSet<u64>,
+    /// The mutant that the last search over all mutants found, and true when it was
+    /// the first suspect.
+    last_cause: Option<(u64, bool)>,
+    /// False after a search in the functions of the errors gave no proof, or after a
+    /// function had an error with its cause in another function.
+    by_function: bool,
+    /// True when the helper module compiled with no mutant.
+    helper_checked: bool,
+    /// The functions of each file that an error pointed at.
+    functions: BTreeMap<usize, Vec<Range<usize>>>,
+}
+
+/// The index of a file and the original range of a function in it.
+type Function = (usize, Range<usize>);
+
+/// A set of mutants that does not compile.
+struct Failing {
+    enabled: BTreeSet<u64>,
+    /// The first error of its build.
+    error: CompilerError,
+}
+
+/// The mutants of one function that can be the cause of an error in it.
+struct Suspects {
+    function: Function,
+    /// The mutants, in the order of the source.
+    ids: Vec<u64>,
+    /// The length of the largest prefix that gave no error.
+    low: usize,
+    /// The length of the smallest prefix that gave an error.
+    high: usize,
+    /// The error of the smallest prefix that gave an error.
+    error: CompilerError,
+    /// The error of the last build in this function.
+    failed: Option<CompilerError>,
+}
+
+impl Suspects {
+    /// The length of the next prefix. It is `low` when the search is complete.
+    fn middle(&self) -> usize {
+        self.low + (self.high - self.low) / 2
+    }
+
+    /// Reads the result of the build with the prefix of length [`Self::middle`].
+    fn halve(&mut self) {
+        let middle = self.middle();
+        match self.failed.take() {
+            Some(error) => (self.high, self.error) = (middle, error),
+            None => self.low = middle,
+        }
+    }
+}
+
+/// The next action after one build of a search in functions.
+enum Step {
+    /// Each group can read the result of the build.
+    Read,
+    /// The build set mutants aside, so the same step runs again without them.
+    Repeat,
+    /// The cause is not in the functions of the errors.
+    NoProof,
+    /// The helper module does not compile.
+    BrokenHelper,
+}
+
+/// The state of one search over all mutants.
+struct Candidates {
+    /// The mutants that can be the cause.
+    suspects: Vec<u64>,
+    /// The number of suspects at the start of the list that are the most likely.
+    likely: usize,
+    /// The mutants that wait until all suspects compile.
+    aside: Vec<u64>,
+    /// True when the next trial holds one suspect.
+    single: bool,
+    /// True while a span in a trial sets a mutant aside.
+    use_spans: bool,
+    /// True when the compiled set is known to fail with all suspects.
+    fails: bool,
+    /// The error of the last build that failed.
+    error: CompilerError,
+}
+
+impl Candidates {
+    fn new(
+        likely: Vec<u64>,
+        others: Vec<u64>,
+        set_aside: &BTreeSet<u64>,
+        error: CompilerError,
+    ) -> Self {
+        let is_aside = |id: &u64| set_aside.contains(id);
+        let (mut aside, mut suspects): (Vec<u64>, Vec<u64>) =
+            likely.into_iter().partition(is_aside);
+        let likely = suspects.len();
+        let (other_aside, others): (Vec<u64>, Vec<u64>) = others.into_iter().partition(is_aside);
+        aside.extend(other_aside);
+        suspects.extend(others);
+        Self {
+            fails: aside.is_empty(),
+            suspects,
+            likely,
+            aside,
+            single: false,
+            use_spans: true,
+            error,
+        }
+    }
+
+    /// The number of suspects in the next trial, or `None` when the search is complete.
+    fn next_count(&mut self) -> Option<usize> {
+        let many = self.suspects.len();
+        if many <= 1 {
+            return (!self.fails).then_some(many);
+        }
+        Some(if std::mem::take(&mut self.single) {
+            1
+        } else if 0 < self.likely && self.likely < many {
+            self.likely.div_ceil(2)
+        } else {
+            many / 2
+        })
+    }
+
+    /// Reads a trial that failed with the first `count` suspects.
+    fn failed(&mut self, count: usize, build: Build, set_aside: &BTreeSet<u64>) {
+        let known = self.aside.len();
+        if self.use_spans {
+            let moved = self.suspects.extract_if(.., |id| set_aside.contains(id));
+            self.aside.extend(moved);
+        }
+        self.likely = self.likely.saturating_sub(self.aside.len() - known);
+        self.fails = self.aside.len() == known;
+        if self.fails {
+            self.suspects.truncate(count);
+            if let Some(error) = build.errors.into_iter().next() {
+                self.error = error;
+            }
+        }
+    }
+
+    /// Reads a trial that compiled with the first `count` suspects.
+    fn passed(&mut self, count: usize) {
+        self.suspects.drain(..count);
+        self.likely = self.likely.saturating_sub(count);
+        if self.suspects.is_empty() {
+            // Only a mutant with a span can be the cause.
+            self.suspects = std::mem::take(&mut self.aside);
+            self.use_spans = false;
+            self.fails = true;
+        }
+    }
 }
 
 /// The mutants that one set of errors selects.
@@ -294,12 +468,7 @@ where
             }
             let selected = select(self.files, &rendered, &enabled, &build.errors);
             let selected = if selected.is_empty() && full < MAX_ROUNDS {
-                let list: Vec<u64> = order
-                    .iter()
-                    .copied()
-                    .filter(|id| enabled.contains(id))
-                    .collect();
-                self.bisect(&list, &build)?
+                self.search(order, &enabled, &build, &rendered)?
             } else {
                 selected
             };
@@ -316,66 +485,382 @@ where
         enabled: &BTreeSet<u64>,
         phase: &'static str,
     ) -> io::Result<Option<(Build, Vec<Rendered>)>> {
+        let rendered = render_all(self.files, enabled, Mode::Schema);
+        let build = self.compile_rendered(&rendered, enabled.len(), phase)?;
+        Ok(build.map(|build| (build, rendered)))
+    }
+
+    /// Runs one build and records it. The result is `None` at the total limit.
+    fn compile_rendered(
+        &mut self,
+        rendered: &[Rendered],
+        mutants: usize,
+        phase: &'static str,
+    ) -> io::Result<Option<Build>> {
         if self.round >= MAX_TOTAL_ROUNDS {
             return Ok(None);
         }
         self.round += 1;
-        let rendered = render_all(self.files, enabled, Mode::Schema);
-        let build = (self.build)(&rendered)?;
+        let build = (self.build)(rendered)?;
         self.result.log.push(RoundRecord {
             round: self.round,
             phase,
-            mutants: enabled.len(),
+            mutants,
             errors: build.errors.len(),
             success: build.success,
         });
         if !build.success {
             self.result.last_errors.clone_from(&build.errors);
         }
-        Ok(Some((build, rendered)))
+        Ok(Some(build))
     }
 
-    /// Finds one mutant that breaks the build. A build of a prefix can also
-    /// give an error that selects a mutant: then the search stops there.
-    fn bisect(&mut self, list: &[u64], failed: &Build) -> io::Result<Selection> {
-        let (mut low, mut high) = (self.compiled_prefix.len(), list.len());
-        let budget = (high - low).next_power_of_two().ilog2() + 2;
-        let mut last_error = failed.errors.first().cloned().unwrap_or_default();
-        for _ in 0..budget {
-            if high - low <= 1 {
-                return Ok(list
-                    .get(low)
-                    .map(|&id| (id, Via::Bisection, last_error))
-                    .into_iter()
-                    .collect());
-            }
-            let middle = low + (high - low) / 2;
-            let enabled: BTreeSet<u64> = list[..middle].iter().copied().collect();
-            let Some((build, rendered)) = self.compile(&enabled, "bisection")? else {
-                return Ok(Vec::new());
-            };
-            if build.success {
-                low = middle;
-                self.compiled_prefix = enabled;
-                continue;
-            }
-            let selected = select(self.files, &rendered, &enabled, &build.errors);
-            if !selected.is_empty() {
+    /// Finds mutants that break the build when no error selects one. The search in
+    /// the functions of the errors finds one mutant for each function. When its
+    /// result has no proof, a search over all mutants finds one mutant.
+    fn search(
+        &mut self,
+        order: &[u64],
+        enabled: &BTreeSet<u64>,
+        failed: &Build,
+        rendered: &[Rendered],
+    ) -> io::Result<Selection> {
+        let selected = self.confirm_aside(order, enabled)?;
+        if !selected.is_empty() {
+            return Ok(selected);
+        }
+        let groups = if self.by_function {
+            self.suspects_by_function(enabled, failed, rendered)
+        } else {
+            Vec::new()
+        };
+        let mut smallest = Failing {
+            enabled: enabled.clone(),
+            error: failed.errors.first().cloned().unwrap_or_default(),
+        };
+        let function = if groups.len() > 1 {
+            if let Some(selected) = self.bisect_functions(&mut smallest, groups)? {
                 return Ok(selected);
             }
-            if let Some(error) = build.errors.first() {
-                last_error.clone_from(error);
+            self.by_function = false;
+            Vec::new()
+        } else {
+            groups
+                .into_iter()
+                .next()
+                .map_or_else(Vec::new, |group| group.ids)
+        };
+        let suspects: Vec<u64> = order
+            .iter()
+            .copied()
+            .filter(|id| smallest.enabled.contains(id) && !self.compiled.contains(id))
+            .filter(|id| !function.contains(id))
+            .collect();
+        self.bisect(function, suspects, smallest.error)
+    }
+
+    /// Finds one mutant that breaks the build. The proof is a set that compiles and
+    /// that fails with this mutant more.
+    ///
+    /// An error span in a trial is no proof, because a mutant outside the trial can
+    /// change the place of the error. The search sets such a mutant aside and goes on
+    /// without it. A later full round then removes all mutants that still have a span.
+    ///
+    /// The search tries the mutants in `likely` before the mutants in `others`.
+    fn bisect(
+        &mut self,
+        likely: Vec<u64>,
+        others: Vec<u64>,
+        error: CompilerError,
+    ) -> io::Result<Selection> {
+        let mut candidates = Candidates::new(likely, others, &self.aside, error);
+        let start = candidates.suspects.first().copied();
+        candidates.single = start.is_some_and(|next| self.is_likely_next(next));
+        while let Some(count) = candidates.next_count() {
+            let mut trial = self.compiled.clone();
+            trial.extend(&candidates.suspects[..count]);
+            if count > 0 {
+                let Some((build, rendered)) = self.compile(&trial, "bisection")? else {
+                    return Ok(Vec::new());
+                };
+                if !build.success {
+                    if candidates.use_spans {
+                        self.set_aside(&trial, &build, &rendered);
+                    }
+                    candidates.failed(count, build, &self.aside);
+                    continue;
+                }
             }
-            high = middle;
+            self.compiled = trial;
+            candidates.passed(count);
         }
-        Ok(Vec::new())
+        if self.compiled.is_empty() && !self.helper_compiles()? {
+            return Ok(Vec::new());
+        }
+        let cause = candidates.suspects.first().copied();
+        self.last_cause = cause.map(|id| (id, cause == start));
+        Ok(cause
+            .map(|id| (id, Via::Bisection, candidates.error))
+            .into_iter()
+            .collect())
+    }
+
+    /// Sets aside each mutant that an error span of a trial selects. The result is true
+    /// for a new mutant. A mutant of the compiled set stays in each trial.
+    fn set_aside(&mut self, trial: &BTreeSet<u64>, build: &Build, rendered: &[Rendered]) -> bool {
+        let known = self.aside.len();
+        let spans = select(self.files, rendered, trial, &build.errors);
+        let new = spans.into_iter().map(|(id, ..)| id);
+        self.aside
+            .extend(new.filter(|id| !self.compiled.contains(id)));
+        self.aside.len() > known
+    }
+
+    /// Adds each mutant that an earlier search set aside to the compiled set, and keeps
+    /// the ones that break the build. The full round did not judge these mutants,
+    /// because another error hides their errors. Without this step, each full round
+    /// removes only one of them, and the loop can use all its full rounds.
+    ///
+    /// While another mutant is not in the compiled set, it can be the cause. Without it,
+    /// one full round can judge all mutants that are set aside, so the search for it
+    /// comes first.
+    fn confirm_aside(&mut self, order: &[u64], enabled: &BTreeSet<u64>) -> io::Result<Selection> {
+        let open: Vec<u64> = order
+            .iter()
+            .copied()
+            .filter(|id| enabled.contains(id) && !self.compiled.contains(id))
+            .collect();
+        if self.compiled.is_empty() || !open.iter().all(|id| self.aside.contains(id)) {
+            return Ok(Vec::new());
+        }
+        let error = CompilerError::default();
+        self.confirm(open.into_iter().map(|id| (id, error.clone())).collect())
+    }
+
+    /// True when the first suspect gets a trial of its own. Broken mutants are often
+    /// next to each other, so this applies after a cause at the start of a search, or
+    /// after a cause in the same expression.
+    fn is_likely_next(&self, next: u64) -> bool {
+        self.last_cause
+            .is_some_and(|(last, at_start)| at_start || self.overlap(last, next))
+    }
+
+    /// True when the sites of the two mutants overlap.
+    fn overlap(&self, left: u64, right: u64) -> bool {
+        let has = |site: &Site, id| site.mutants.iter().any(|mutant| mutant.id == id);
+        self.files.iter().any(|file| {
+            let sites = &file.found.sites;
+            let (left, right) = (
+                sites.iter().find(|site| has(site, left)),
+                sites.iter().find(|site| has(site, right)),
+            );
+            matches!((left, right), (Some(left), Some(right))
+                if left.range.start < right.range.end && right.range.start < left.range.end)
+        })
+    }
+
+    /// Compiles the helper module with no mutant. Each schema holds the helper, so
+    /// when this build fails, no schema compiles and no mutant is the cause.
+    fn helper_compiles(&mut self) -> io::Result<bool> {
+        if !self.helper_checked {
+            let rendered = render_files(self.files, &BTreeSet::new(), true, Mode::Schema);
+            let Some(build) = self.compile_rendered(&rendered, 0, "bisection")? else {
+                return Ok(false);
+            };
+            self.helper_checked = build.success;
+        }
+        Ok(self.helper_checked)
+    }
+
+    /// Groups the possible causes of the errors by function. The result is empty when
+    /// an error is outside each function, or when its function has no mutant that can
+    /// be the cause.
+    fn suspects_by_function(
+        &mut self,
+        enabled: &BTreeSet<u64>,
+        failed: &Build,
+        rendered: &[Rendered],
+    ) -> Vec<Suspects> {
+        let mut groups: Vec<Suspects> = Vec::new();
+        for error in &failed.errors {
+            let Some(function) = self.function_of(rendered, error) else {
+                return Vec::new();
+            };
+            if groups.iter().any(|group| group.function == function) {
+                continue;
+            }
+            let (file, range) = &function;
+            let ids: Vec<u64> = self.files[*file]
+                .found
+                .sites
+                .iter()
+                .filter(|site| range.start <= site.range.start && site.range.end <= range.end)
+                .flat_map(|site| &site.mutants)
+                .map(|mutant| mutant.id)
+                .filter(|id| enabled.contains(id) && !self.compiled.contains(id))
+                .collect();
+            if ids.is_empty() {
+                return Vec::new();
+            }
+            groups.push(Suspects {
+                function,
+                low: 0,
+                high: ids.len(),
+                ids,
+                error: error.clone(),
+                failed: None,
+            });
+        }
+        groups
+    }
+
+    /// The outermost function that holds the first primary span of the error.
+    fn function_of(&mut self, rendered: &[Rendered], error: &CompilerError) -> Option<Function> {
+        let (index, span) = generated_span(self.files, error.spans.first()?)?;
+        let file = &self.files[index];
+        let offset = rendered[index].original_offset(&file.found.sites, span.start);
+        let range = self
+            .functions
+            .entry(index)
+            .or_insert_with(|| function_ranges(&file.original, file.edition))
+            .iter()
+            .find(|range| range.contains(&offset))?;
+        Some((index, range.clone()))
+    }
+
+    /// Searches in all functions with one build for each step, and finds at most one
+    /// mutant for each function. The other mutants stay out of the builds, because they
+    /// can add errors that the failed build did not have.
+    ///
+    /// An error in a function can have its cause in another function, and one error
+    /// can hide another. So the steps only find candidates. The proof is a build that
+    /// passes with the largest good prefix of each function, and then a build that
+    /// fails when it gets one candidate more. The result is `None` without that proof.
+    /// Then `failing` holds the last trial that failed.
+    fn bisect_functions(
+        &mut self,
+        failing: &mut Failing,
+        mut groups: Vec<Suspects>,
+    ) -> io::Result<Option<Selection>> {
+        loop {
+            let mut trial = self.compiled.clone();
+            for group in &groups {
+                let prefix = &group.ids[..group.middle()];
+                trial.extend(prefix.iter().filter(|id| !self.aside.contains(id)));
+            }
+            let last = groups.iter().all(|group| group.middle() == group.low);
+            match self.function_step(failing, &mut groups, trial, last)? {
+                Step::Repeat => {}
+                Step::NoProof => return Ok(None),
+                Step::BrokenHelper => return Ok(Some(Vec::new())),
+                Step::Read if last => break,
+                Step::Read => groups.iter_mut().for_each(Suspects::halve),
+            }
+        }
+        let candidates: Vec<_> = groups
+            .into_iter()
+            .map(|group| (group.ids[group.low], group.error))
+            .take(MAX_CONFIRMED)
+            .collect();
+        let count = candidates.len();
+        let selected = self.confirm(candidates)?;
+        if selected.len() < count {
+            // One mutant can cause the errors of many functions.
+            self.by_function = false;
+        }
+        Ok((!selected.is_empty()).then_some(selected))
+    }
+
+    /// Runs one build of a search in functions. `last` is true when `trial` holds only
+    /// good prefixes.
+    fn function_step(
+        &mut self,
+        failing: &mut Failing,
+        groups: &mut [Suspects],
+        trial: BTreeSet<u64>,
+        last: bool,
+    ) -> io::Result<Step> {
+        if trial.is_empty() {
+            // The helper is in no build yet, so it can be the cause.
+            return Ok(if self.helper_compiles()? {
+                Step::Read
+            } else {
+                Step::BrokenHelper
+            });
+        }
+        if last && self.compiled == trial {
+            return Ok(Step::Read);
+        }
+        let Some((build, rendered)) = self.compile(&trial, "bisection")? else {
+            return Ok(Step::NoProof);
+        };
+        if build.success {
+            self.compiled = trial;
+            return Ok(Step::Read);
+        }
+        if self.set_aside(&trial, &build, &rendered) {
+            return Ok(Step::Repeat);
+        }
+        failing.enabled = trial;
+        failing.error = build.errors.first().cloned().unwrap_or_default();
+        let explained = !build.errors.is_empty()
+            && build
+                .errors
+                .iter()
+                .all(|error| self.record_error(groups, error, &rendered));
+        Ok(if explained && !last {
+            Step::Read
+        } else {
+            Step::NoProof
+        })
+    }
+
+    /// Gives the error to the group of its function. The result is false when no
+    /// mutant of the trial in that function can be the cause.
+    fn record_error(
+        &mut self,
+        groups: &mut [Suspects],
+        error: &CompilerError,
+        rendered: &[Rendered],
+    ) -> bool {
+        let function = self.function_of(rendered, error);
+        let group = groups
+            .iter_mut()
+            .filter(|group| group.middle() > group.low)
+            .find(|group| Some(&group.function) == function.as_ref());
+        group.is_some_and(|group| {
+            group.failed = Some(error.clone());
+            true
+        })
+    }
+
+    /// Adds each candidate to the compiled set and keeps the ones that break the build.
+    /// It stops at a valid candidate, because the other candidates are then often valid
+    /// too. A candidate has the error to report when its build gives none.
+    fn confirm(&mut self, candidates: Vec<(u64, CompilerError)>) -> io::Result<Selection> {
+        let mut selected = Vec::new();
+        for (id, error) in candidates.into_iter().take(MAX_CONFIRMED) {
+            let mut trial = self.compiled.clone();
+            trial.insert(id);
+            let Some((build, _)) = self.compile(&trial, "bisection")? else {
+                break;
+            };
+            if build.success {
+                self.compiled = trial;
+                break;
+            }
+            // The error in the function can come from another candidate.
+            let error = build.errors.into_iter().next().unwrap_or(error);
+            selected.push((id, Via::Bisection, error));
+        }
+        Ok(selected)
     }
 
     fn remove(&mut self, selected: Selection) {
         for (id, how, error) in selected {
             if self.result.kept.remove(&id) {
-                if self.compiled_prefix.contains(&id) {
-                    self.compiled_prefix.clear();
+                if self.compiled.contains(&id) {
+                    self.compiled.clear();
                 }
                 self.result.removed.push(Removal {
                     id,
@@ -421,24 +906,25 @@ fn select(
     selected
 }
 
-/// Walks from a span up through its macro call sites to the first span that is
-/// in a generated file, and returns the owner of that span.
+/// Returns the owner of the first span of `chain` that is in a generated file.
 fn owner_of_chain(
     files: &[CrateFile],
     rendered: &[Rendered],
     chain: &[SpanAt],
 ) -> Option<(usize, Owner)> {
-    for span in chain {
-        let path = span.file.replace('\\', "/");
-        let Some(key) = normalize(Path::new(&path)) else {
-            continue;
-        };
-        if let Some(index) = files.iter().position(|file| file.path == key) {
-            let owner = rendered[index].owner_of(span.start..span.end)?;
-            return Some((index, owner));
-        }
-    }
-    None
+    let (index, span) = generated_span(files, chain)?;
+    let owner = rendered[index].owner_of(span.start..span.end)?;
+    Some((index, owner))
+}
+
+/// Walks from a span up through its macro call sites to the first span that is
+/// in a generated file. Returns the index of that file and the span.
+fn generated_span<'s>(files: &[CrateFile], chain: &'s [SpanAt]) -> Option<(usize, &'s SpanAt)> {
+    chain.iter().find_map(|span| {
+        let key = normalize(Path::new(&span.file.replace('\\', "/")))?;
+        let index = files.iter().position(|file| file.path == key)?;
+        Some((index, span))
+    })
 }
 
 #[cfg(test)]
@@ -661,7 +1147,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mapped_removal_invalidates_a_prefix_that_contains_it() {
+    fn a_span_in_a_prefix_does_not_remove_a_valid_mutant() {
         let files = comparisons(4);
         let result = run_loop(&files, |rendered| {
             let text = &rendered[0].text;
@@ -675,7 +1161,7 @@ mod tests {
         });
         let ids: Vec<_> = site_mutants(&files).collect();
         assert!(result.rounds.is_some());
-        assert_eq!(result.kept, [ids[1], ids[3]].into());
+        assert_eq!(result.kept, [ids[0], ids[1], ids[3]].into());
     }
 
     #[test]
@@ -727,8 +1213,15 @@ mod tests {
 
     #[test]
     fn unmapped_failures_stop_at_the_total_cap() {
-        let files = comparisons(64);
-        let result = run_loop(&files, |_| fail(vec![CompilerError::default()]));
+        let files = comparisons(256);
+        let odd: Vec<String> = (1..256).step_by(2).map(|n| format!("a != {n})")).collect();
+        let result = run_loop(&files, |rendered| {
+            if odd.iter().any(|arm| rendered[0].text.contains(arm)) {
+                fail(vec![CompilerError::default()])
+            } else {
+                pass()
+            }
+        });
         assert_eq!(result.rounds, None);
         assert_eq!(result.log.len(), MAX_TOTAL_ROUNDS as usize);
         assert!(!result.last_errors.is_empty());
@@ -736,12 +1229,242 @@ mod tests {
     }
 
     #[test]
-    fn error_without_a_span_fails_at_the_cap_or_when_no_mutant_stays() {
-        let files = files("fn f(a: u8) -> bool { a == 1 }");
-        let result = run_loop(&files, |_| fail(vec![CompilerError::default()]));
+    fn a_broken_helper_blames_no_mutant_of_a_function_with_an_error() {
+        let files = files("fn f0(a: u8) -> bool { a == 1 }");
+        let result = run_loop(&files, |rendered| {
+            assert!(rendered[0].text.contains("mod __fallow_schema"));
+            fail(vec![borrow_error(&rendered[0].text, 0)])
+        });
         assert_eq!(result.rounds, None);
-        assert!(result.kept.is_empty());
+        assert_eq!(result.kept.len(), 1);
+        assert_eq!(result.log.len(), 2);
+    }
+
+    #[test]
+    fn a_broken_helper_stops_the_search_and_blames_no_mutant() {
+        let files = comparisons(64);
+        let result = run_loop(&files, |rendered| {
+            assert!(rendered[0].text.contains("mod __fallow_schema"));
+            fail(vec![CompilerError::default()])
+        });
+        assert_eq!(result.rounds, None);
+        assert_eq!(result.kept.len(), 64);
+        assert!(result.removed.is_empty());
         assert!(!result.last_errors.is_empty());
+        // One full round, six halves and the helper with no mutant.
+        assert_eq!(result.log.len(), 8);
+        assert_eq!(result.log.last().map(|record| record.mutants), Some(0));
+    }
+
+    /// Eight functions with eight comparisons each. The mutant `a != N` is in the
+    /// function `f{N / 8}`.
+    fn functions() -> Vec<CrateFile> {
+        let mut source = String::new();
+        for index in 0..8 {
+            let terms: Vec<String> = (0..8).map(|n| format!("a == {}", index * 8 + n)).collect();
+            // A write to a `String` cannot fail.
+            let _ = writeln!(source, "fn f{index}(a: u8) {{ g([{}]) }}", terms.join(", "));
+        }
+        files(&source)
+    }
+
+    /// The numbers in `broken` whose mutant is in the generated text.
+    fn present(text: &str, broken: &[u32]) -> Vec<u32> {
+        broken
+            .iter()
+            .copied()
+            .filter(|n| text.contains(&format!("a != {n})")))
+            .collect()
+    }
+
+    fn mutant_of(files: &[CrateFile], number: u32) -> u64 {
+        files[0].found.sites[number as usize].mutants[0].id
+    }
+
+    fn borrow_error(text: &str, function: u32) -> CompilerError {
+        CompilerError {
+            code: Some("E0381".to_owned()),
+            ..error_at(text, &format!("fn f{function}"))
+        }
+    }
+
+    #[test]
+    fn one_bisection_finds_a_mutant_in_each_function() {
+        let files = functions();
+        let broken = [3, 8, 23, 24, 37, 42, 49, 62];
+        let result = run_loop(&files, |rendered| {
+            let text = &rendered[0].text;
+            let errors: Vec<_> = present(text, &broken)
+                .iter()
+                .map(|n| borrow_error(text, n / 8))
+                .collect();
+            if errors.is_empty() {
+                pass()
+            } else {
+                fail(errors)
+            }
+        });
+        let removed: BTreeSet<u64> = result.removed.iter().map(|removal| removal.id).collect();
+        assert_eq!(removed, broken.map(|n| mutant_of(&files, n)).into());
+        assert_eq!(result.kept.len(), 56);
+        // Two full rounds, three halves, the good prefixes and eight candidates.
+        assert_eq!(result.rounds, Some(14));
+    }
+
+    #[test]
+    fn an_error_that_another_error_hides_blames_no_valid_mutant() {
+        let files = functions();
+        let broken = [3, 13];
+        let result = run_loop(&files, |rendered| {
+            let text = &rendered[0].text;
+            let found = present(text, &broken);
+            match found[..] {
+                [] => pass(),
+                // Without `a != 7`, the error in `f0` hides the error in `f1`.
+                [3, 13] if text.contains("a != 7)") => {
+                    fail(vec![borrow_error(text, 0), borrow_error(text, 1)])
+                }
+                [first, ..] => fail(vec![borrow_error(text, first / 8)]),
+            }
+        });
+        let removed: BTreeSet<u64> = result.removed.iter().map(|removal| removal.id).collect();
+        assert_eq!(removed, broken.map(|n| mutant_of(&files, n)).into());
+        assert!(result.rounds.is_some());
+    }
+
+    #[test]
+    fn a_span_in_a_trial_does_not_remove_a_valid_mutant() {
+        let files = functions();
+        let result = run_loop(&files, |rendered| {
+            let text = &rendered[0].text;
+            if !text.contains("a != 40)") {
+                pass()
+            } else if text.contains("a != 7)") {
+                fail(vec![borrow_error(text, 0)])
+            } else if text.contains("a != 16)") {
+                // Without `a != 7`, the same cause gives an error in another switch.
+                fail(vec![error_at(text, "a != 16)")])
+            } else {
+                fail(vec![CompilerError::default()])
+            }
+        });
+        let removed: Vec<u64> = result.removed.iter().map(|removal| removal.id).collect();
+        assert_eq!(removed, [mutant_of(&files, 40)]);
+    }
+
+    #[test]
+    fn spans_that_a_trial_uncovers_cost_one_full_round() {
+        let files = comparisons(64);
+        let broken: Vec<String> = (20..60).map(|n| format!("a != {n})")).collect();
+        let result = run_loop(&files, |rendered| {
+            let text = &rendered[0].text;
+            if text.contains("a != 0)") {
+                // An error in the library hides the errors in the binaries.
+                return fail(vec![CompilerError::default()]);
+            }
+            let errors: Vec<_> = broken
+                .iter()
+                .filter(|arm| text.contains(*arm))
+                .map(|arm| error_at(text, arm))
+                .collect();
+            if errors.is_empty() {
+                pass()
+            } else {
+                fail(errors)
+            }
+        });
+        assert_eq!(result.kept.len(), 23);
+        assert!(
+            result.rounds.is_some_and(|rounds| rounds <= 12),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn errors_that_each_full_round_hides_do_not_use_all_full_rounds() {
+        let files = comparisons(48);
+        let broken: Vec<String> = (0..20).map(|n| format!("a != {n})")).collect();
+        let result = run_loop(&files, |rendered| {
+            let text = &rendered[0].text;
+            let errors: Vec<_> = broken
+                .iter()
+                .filter(|arm| text.contains(*arm))
+                .map(|arm| error_at(text, arm))
+                .collect();
+            if errors.is_empty() {
+                pass()
+            } else if (20..48).any(|n| text.contains(&format!("a != {n})"))) {
+                // A type error hides the borrow errors until all their mutants are out.
+                fail(vec![CompilerError::default()])
+            } else {
+                fail(errors)
+            }
+        });
+        assert_eq!(result.kept.len(), 28);
+        assert!(result.rounds.is_some(), "{result:?}");
+    }
+
+    #[test]
+    fn a_library_error_comes_before_the_mutants_that_are_set_aside() {
+        let files = comparisons(26);
+        let result = run_loop(&files, |rendered| {
+            let text = &rendered[0].text;
+            let has = |n: &u32| text.contains(&format!("a != {n})"));
+            if (13..26).any(|n| has(&n)) {
+                // An error in the library hides the errors in the binary.
+                return fail(vec![CompilerError::default()]);
+            }
+            let errors: Vec<_> = (0..12)
+                .filter(has)
+                .map(|n| error_at(text, &format!("a != {n})")))
+                .collect();
+            if errors.is_empty() {
+                pass()
+            } else {
+                fail(errors)
+            }
+        });
+        assert_eq!(result.kept.len(), 1);
+        assert!(result.rounds.is_some(), "{result:?}");
+    }
+
+    #[test]
+    fn a_span_of_a_compiled_mutant_does_not_repeat_a_trial() {
+        let files = functions();
+        let result = run_loop(&files, |rendered| {
+            let text = &rendered[0].text;
+            let broken = present(text, &[6, 12]);
+            if broken.is_empty() {
+                pass()
+            } else if text.contains("a != 7)") {
+                fail(vec![borrow_error(text, 0), borrow_error(text, 1)])
+            } else {
+                // The switch of `a == 0` is in the compiled set after the first trial.
+                fail(vec![error_at(text, "a != 0)")])
+            }
+        });
+        let removed: BTreeSet<u64> = result.removed.iter().map(|removal| removal.id).collect();
+        assert_eq!(removed, [6, 12].map(|n| mutant_of(&files, n)).into());
+        assert!(
+            result.rounds.is_some_and(|rounds| rounds < 30),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn a_mutant_that_causes_errors_in_two_functions_is_the_only_removal() {
+        let files = functions();
+        let result = run_loop(&files, |rendered| {
+            let text = &rendered[0].text;
+            if text.contains("a != 40)") {
+                fail(vec![borrow_error(text, 1), borrow_error(text, 5)])
+            } else {
+                pass()
+            }
+        });
+        assert_eq!(result.removed.len(), 1);
+        assert_eq!(result.removed[0].id, mutant_of(&files, 40));
+        assert!(result.rounds.is_some());
     }
 
     #[test]
