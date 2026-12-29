@@ -195,11 +195,13 @@ fn sites(graph: &Graph, resolver: &Resolver<'_>) -> Vec<Site> {
             || items.is_empty()
             || !items
                 .iter()
-                .all(|&item| target_has_cfg(graph, item, &doubt.shared, &mut modules))
+                .any(|&item| target_has_cfg(graph, item, &doubt.shared, &mut modules))
             || !doubt.sure(graph, krate, &items)
         {
             continue;
         }
+        // The check for doubt reads the lookups of these modules, so it is first.
+        drop_modules_on_the_way(graph, &mut items);
         let Some((module, own, path, line)) = place(graph, source, index) else {
             continue;
         };
@@ -239,6 +241,26 @@ fn sites(graph: &Graph, resolver: &Resolver<'_>) -> Vec<Site> {
         });
     }
     sites
+}
+
+/// Removes each module that only leads to another item of the group. A path
+/// credits the modules on its way, and a build can compile such a module but
+/// not the item in it. The conditions of an item include those of the modules
+/// around it.
+fn drop_modules_on_the_way(graph: &Graph, items: &mut Vec<ItemId>) {
+    let around: FxHashSet<ModuleId> = items
+        .iter()
+        .flat_map(|&item| {
+            std::iter::successors(Some(graph.items[item].module), |&module| {
+                graph.modules[module].parent
+            })
+        })
+        .collect();
+    items.retain(|&item| {
+        graph.items[item]
+            .child_module
+            .is_none_or(|child| !around.contains(&child))
+    });
 }
 
 /// True when `item` or an enclosing module carries a `cfg` condition.

@@ -370,3 +370,11 @@ fn t() {
     };
     assert_eq!(cfg_places(&without_items), cfg_places(&with_items));
 }
+
+#[test]
+fn a_module_that_every_build_compiles_does_not_hide_its_item() {
+    let lib = "pub mod m {\n    #[cfg(not(test))]\n    pub fn f() {}\n}\n#[cfg(test)]\nfn uses() {\n    crate::m::f();\n}\n";
+    let dir = workspace(TWO_BUILDS, &[("src/lib.rs", lib)]);
+    let (_, report) = boundaries(&dir);
+    assert_eq!(places(&report).len(), 1, "{report}");
+}
