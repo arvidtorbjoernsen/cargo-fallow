@@ -447,30 +447,51 @@ impl Walk<'_> {
 /// A mutant id holds this text, so a new site with the same text in another function does
 /// not change the id. A change of this text changes each saved id.
 pub fn scope_of(node: &SyntaxNode) -> String {
-    enclosing_items(node, "", |of, target| format!("impl {of} for {target}"))
+    enclosing_items(node, |item| {
+        let compact = |ty: Option<ast::Type>| -> String {
+            ty.map_or_else(String::new, |ty| ty.syntax().text().to_string())
+                .split_whitespace()
+                .collect()
+        };
+        format!(
+            "impl {} for {}",
+            compact(item.trait_()),
+            compact(item.self_ty())
+        )
+    })
 }
 
 /// The items of [`scope_of`] for the report, in the form of the source: `impl Clock for
 /// Fake/fn now`, or `impl Fake/fn new` for an impl block without a trait.
 pub fn item_of(node: &SyntaxNode) -> String {
-    enclosing_items(node, " ", |of, target| {
-        if of.is_empty() {
-            format!("impl {target}")
-        } else {
-            format!("impl {of} for {target}")
-        }
+    enclosing_items(node, |item| {
+        let target = item.self_ty().map_or_else(String::new, |ty| type_text(&ty));
+        item.trait_().map_or_else(
+            || format!("impl {target}"),
+            |of| format!("impl {} for {target}", type_text(&of)),
+        )
     })
 }
 
-/// `gap` replaces each run of whitespace in a type. `block` writes an impl block from
-/// its trait, empty for an impl block without one, and its type.
-fn enclosing_items(node: &SyntaxNode, gap: &str, block: fn(&str, &str) -> String) -> String {
-    let text = |ty: Option<ast::Type>| -> String {
-        ty.map_or_else(String::new, |ty| ty.syntax().text().to_string())
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(gap)
-    };
+/// The text of a type on one line. One space replaces each run of whitespace and comments.
+fn type_text(ty: &ast::Type) -> String {
+    let mut text = String::new();
+    for token in ty
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(NodeOrToken::into_token)
+    {
+        if !token.kind().is_trivia() {
+            text.push_str(token.text());
+        } else if !text.ends_with(' ') {
+            text.push(' ');
+        }
+    }
+    text
+}
+
+/// The items around a node, outermost first. `block` writes an impl block.
+fn enclosing_items(node: &SyntaxNode, block: fn(&ast::Impl) -> String) -> String {
     let mut parts: Vec<String> = node
         .ancestors()
         .filter_map(|ancestor| {
@@ -483,8 +504,7 @@ fn enclosing_items(node: &SyntaxNode, gap: &str, block: fn(&str, &str) -> String
             if let Some(item) = ast::Trait::cast(ancestor.clone()) {
                 return Some(format!("trait {}", plain_name(&item.name()?)));
             }
-            let item = ast::Impl::cast(ancestor)?;
-            Some(block(&text(item.trait_()), &text(item.self_ty())))
+            Some(block(&ast::Impl::cast(ancestor)?))
         })
         .collect();
     parts.reverse();
@@ -1040,6 +1060,10 @@ mod tests {
         for (block, item) in [
             ("impl A", "impl A/fn f"),
             ("impl T<'a> for &'a\n    A", "impl T<'a> for &'a A/fn f"),
+            (
+                "impl T for A<u8, // width\n    /* height */ u8>",
+                "impl T for A<u8, u8>/fn f",
+            ),
         ] {
             let source = format!("{block} {{ fn f(&self) -> bool {{ self.0 == 1 }} }}");
             assert_eq!(file(&source).sites[0].item, item);
