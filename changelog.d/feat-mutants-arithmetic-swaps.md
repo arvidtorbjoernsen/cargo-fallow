@@ -1,6 +1,5 @@
 ### Changed
 
-- `cargo fallow mutants` makes two mutants of most arithmetic and bitwise operators
-  where it made one: `a * b` becomes `a / b` and `a + b`. A run with
-  `--fail-on-survivors` can fail on a new survivor. The ids of the other mutants do
-  not change.
+- `cargo fallow mutation` now makes two mutants for most arithmetic and bitwise
+  operators. For example, it replaces `a * b` with `a / b` and `a + b`.
+  Existing mutants keep their ids. A new survivor can fail the run by default.

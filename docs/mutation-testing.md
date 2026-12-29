@@ -308,9 +308,14 @@ and no mutant gets the blame. These builds count only toward the total limit of
 `--tier schema` keeps only the type-safe operators. `--tier rebuild` runs only the
 other operators, as rebuilds. `--no-schema` runs each mutant as a rebuild.
 
-`arithmetic-operator` makes two mutants of most operators, because a test can find
-one and miss the other. For example, `30 * 60` becomes `30 / 60`, which is 0, and
-`30 + 60`, which is 90. A shift, `|`, `&=` and `|=` get one mutant.
+`arithmetic-operator` makes two mutants for most arithmetic and bitwise operators.
+A test can detect one replacement and miss the other. For example, with integers,
+`30 * 60` becomes `30 / 60` (0) and `30 + 60` (90).
+Shifts, `|`, `&=` and `|=` get one replacement each.
+
+Each replacement keeps the operands of the original operator. For example, in
+`a - b * c`, one mutant of `*` gives `a - (b + c)`. One mutant of `-` gives
+`a / (b * c)`. The same rules apply with `--no-schema`.
 
 A switch has one of these forms:
 

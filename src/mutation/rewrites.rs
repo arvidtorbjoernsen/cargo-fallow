@@ -16,8 +16,8 @@ use ra_ap_syntax::{AstNode, Direction, SourceFile, SyntaxKind, SyntaxNode, Synta
 use crate::mutation::id::{IdInput, mutant_id};
 use crate::mutation::schema::PROBE_PREFIX;
 use crate::mutation::sites::{
-    Mutant, OffsetMap, Shape, Site, attr_context, has_chain_let, in_constant_context, needs_group,
-    range_of, scope_of,
+    Group, Mutant, OffsetMap, Shape, Site, attr_context, grouping, has_chain_let,
+    in_constant_context, range_of, scope_of,
 };
 use crate::parse::{Edition, ParseOutcome, with_parsed};
 
@@ -46,8 +46,8 @@ pub struct Rewrite {
     pub range: Range<usize>,
     /// The new text of the range.
     pub replacement: String,
-    /// The original range that a rebuild puts in parentheses, see [`needs_group`].
-    pub group: Option<Range<usize>>,
+    /// The parentheses and the expression that needs them in a rebuild.
+    pub group: Option<(Group, Range<usize>)>,
     /// True when a `cfg` attribute other than `cfg(test)` is on an enclosing item.
     pub under_cfg: bool,
     /// True when the mutant is in a constant context.
@@ -147,12 +147,6 @@ impl Walk<'_> {
         let Some(swaps) = arithmetic_swaps(token.kind()) else {
             return;
         };
-        let operand = binary
-            .syntax()
-            .parent()
-            .and_then(ast::BinExpr::cast)
-            .and_then(|parent| parent.op_token())
-            .is_some_and(|parent| arithmetic_swaps(parent.kind()).is_some());
         for &replacement in swaps {
             let operator = token_range(&token);
             // `a as u32 << b` does not parse, so the mutant puts the left
@@ -160,20 +154,13 @@ impl Walk<'_> {
             let cast = binary
                 .lhs()
                 .filter(|lhs| replacement == "<<" && ends_with_cast(lhs));
-            let (range, text) = if operand && binds_looser(token.kind(), replacement) {
-                // In `a - b * c`, the plain text `a - b + c` is `(a - b) + c`, but
-                // the switch gives `a - (b + c)`.
-                let site = range_of(binary.syntax());
-                let part = |range: Range<usize>| self.text.get(range).unwrap_or_default();
-                let left = part(site.start..operator.start);
-                let right = part(operator.end..site.end);
-                (site, format!("({left}{replacement}{right})"))
-            } else if let Some(lhs) = &cast {
-                let left = range_of(lhs.syntax());
-                let inner = self.text.get(left.clone()).unwrap_or_default();
-                (left.start..operator.end, format!("({inner}) {replacement}"))
-            } else {
-                (operator, replacement.to_owned())
+            let (range, text) = match &cast {
+                Some(lhs) => {
+                    let left = range_of(lhs.syntax());
+                    let inner = self.text.get(left.clone()).unwrap_or_default();
+                    (left.start..operator.end, format!("({inner}) {replacement}"))
+                }
+                None => (operator, replacement.to_owned()),
             };
             self.push(Part {
                 site: binary.syntax(),
@@ -427,7 +414,8 @@ impl Walk<'_> {
             id,
             operator: part.operator,
             range: map(part.range),
-            group: needs_group(part.site, &part.replacement).then(|| map(range_of(part.site))),
+            group: grouping(part.site, &part.replacement)
+                .map(|group| (group, map(range_of(part.site)))),
             replacement: part.replacement,
             under_cfg: part.under_cfg,
             constant: self.constant,
@@ -497,18 +485,6 @@ fn ends_with_cast(expr: &ast::Expr) -> bool {
     match expr {
         ast::Expr::CastExpr(_) => true,
         ast::Expr::BinExpr(binary) => binary.rhs().is_some_and(|rhs| ends_with_cast(&rhs)),
-        _ => false,
-    }
-}
-
-/// True when `replacement` binds its operands less than `kind`, so the operands of
-/// an outer operator can change. `|` for `&` is not here, because the parentheses would
-/// change the id of that mutant.
-fn binds_looser(kind: SyntaxKind, replacement: &str) -> bool {
-    match kind {
-        SyntaxKind::STAR | SyntaxKind::SLASH | SyntaxKind::PERCENT => replacement == "+",
-        SyntaxKind::AMP => replacement == "^",
-        SyntaxKind::CARET => replacement == "|",
         _ => false,
     }
 }
@@ -830,6 +806,7 @@ pub fn schema_sites(rewrites: &[Rewrite]) -> Vec<Site> {
             replacement: "",
             operator: rewrite.operator,
             text: Some(rewrite.replacement.clone()),
+            group: rewrite.group.as_ref().map(|(group, _)| *group),
         };
         let same = sites.iter_mut().find(|site| {
             site.range == form.range
@@ -844,7 +821,6 @@ pub fn schema_sites(rewrites: &[Rewrite]) -> Vec<Site> {
                 mutants: vec![mutant],
                 under_cfg: rewrite.under_cfg,
                 origin: Some(rewrite.range.clone()),
-                grouped: rewrite.group.is_some(),
             }),
         }
     }
@@ -1160,11 +1136,6 @@ mod tests {
                 "{op}"
             );
         }
-        // The operands of `-` stay, as in the switch.
-        assert!(
-            only_operator("fn f() { let _ = a - b * c; }", "arithmetic-operator")
-                .contains(&"fn f() { let _ = a - (b + c); }".to_owned())
-        );
     }
 
     #[test]
