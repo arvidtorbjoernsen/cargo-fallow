@@ -201,7 +201,8 @@ fn sites(graph: &Graph, resolver: &Resolver<'_>) -> Vec<Site> {
             continue;
         }
         // The check for doubt reads the lookups of these modules, so it is first.
-        drop_modules_on_the_way(graph, &mut items);
+        let named = named_modules(graph, resolver, source, index);
+        drop_modules_on_the_way(graph, &named, &mut items);
         let Some((module, own, path, line)) = place(graph, source, index) else {
             continue;
         };
@@ -243,11 +244,35 @@ fn sites(graph: &Graph, resolver: &Resolver<'_>) -> Vec<Site> {
     sites
 }
 
+/// The modules that the path of an import (`0`) or a reference (`1`) names.
+fn named_modules(
+    graph: &Graph,
+    resolver: &Resolver<'_>,
+    source: u8,
+    index: usize,
+) -> FxHashSet<ModuleId> {
+    let (items, modules) = if source == 0 {
+        resolver.import_items(index)
+    } else {
+        let reference = graph.reference(index);
+        let Some(path) = reference.path() else {
+            return FxHashSet::default();
+        };
+        let found = resolver.resolve_ref_path(reference.krate, reference.module, path);
+        (found.items, found.modules)
+    };
+    let children = items
+        .iter()
+        .filter_map(|&item| graph.items[item].child_module);
+    modules.into_iter().chain(children).collect()
+}
+
 /// Removes each module that only leads to another item of the group. A path
 /// credits the modules on its way, and a build can compile such a module but
 /// not the item in it. The conditions of an item include those of the modules
-/// around it.
-fn drop_modules_on_the_way(graph: &Graph, items: &mut Vec<ItemId>) {
+/// around it. A module of `named` stays: after `pub use spawn::spawn`, the
+/// path `crate::spawn` names the module and the function in it.
+fn drop_modules_on_the_way(graph: &Graph, named: &FxHashSet<ModuleId>, items: &mut Vec<ItemId>) {
     let around: FxHashSet<ModuleId> = items
         .iter()
         .flat_map(|&item| {
@@ -259,7 +284,7 @@ fn drop_modules_on_the_way(graph: &Graph, items: &mut Vec<ItemId>) {
     items.retain(|&item| {
         graph.items[item]
             .child_module
-            .is_none_or(|child| !around.contains(&child))
+            .is_none_or(|child| named.contains(&child) || !around.contains(&child))
     });
 }
 
