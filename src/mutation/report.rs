@@ -31,7 +31,9 @@ pub struct MutantRow {
     pub file: String,
     /// The items around the mutant in its file, outermost first: inline modules, traits,
     /// impl blocks and functions, for example `impl Clock for Fake/fn now` or
-    /// `impl Fake/fn new`. Empty outside these items.
+    /// `impl Fake/fn new`. Empty outside these items. Each run writes the field.
+    /// `--from-report` leaves it out when the saved report does not have it.
+    #[schemars(skip_serializing_if = "String::is_empty")]
     pub item: String,
     /// The line in the original file, from 1.
     pub line: usize,

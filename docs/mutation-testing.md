@@ -556,6 +556,8 @@ cargo fallow mutation --from-report report.json --weight time --format json
 - With `--format json`, the command writes the saved report with the new
   `proposal`. The human output gives the package and the kill matrix, as a run
   does. The other formats are not available.
+- A report of an older version can have no `item` in its mutants. The command
+  does not add it.
 - Without `--weight`, the command uses the weight of the saved proposal, or
   `count` when the report has no proposal. Therefore, the same `--keep` values as in
   the run give the proposal of the run.

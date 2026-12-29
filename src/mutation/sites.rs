@@ -473,7 +473,8 @@ pub fn item_of(node: &SyntaxNode) -> String {
     })
 }
 
-/// The text of a type on one line. One space replaces each run of whitespace and comments.
+/// The text of a type on one line, without comments. One space replaces each run of
+/// whitespace.
 fn type_text(ty: &ast::Type) -> String {
     let mut text = String::new();
     for token in ty
@@ -481,13 +482,13 @@ fn type_text(ty: &ast::Type) -> String {
         .descendants_with_tokens()
         .filter_map(NodeOrToken::into_token)
     {
-        if !token.kind().is_trivia() {
-            text.push_str(token.text());
-        } else if !text.ends_with(' ') {
+        if token.kind().is_trivia() {
             text.push(' ');
+        } else {
+            text.push_str(token.text());
         }
     }
-    text
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The items around a node, outermost first. `block` writes an impl block.
@@ -1063,6 +1064,10 @@ mod tests {
             (
                 "impl T for A<u8, // width\n    /* height */ u8>",
                 "impl T for A<u8, u8>/fn f",
+            ),
+            (
+                "impl A<{ \"a\nb\".len() }>",
+                "impl A<{ \"a b\".len() }>/fn f",
             ),
         ] {
             let source = format!("{block} {{ fn f(&self) -> bool {{ self.0 == 1 }} }}");
