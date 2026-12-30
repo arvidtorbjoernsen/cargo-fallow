@@ -9,7 +9,8 @@
 //!   and a runtime switch selects one mutant in each test process. A mutant that
 //!   breaks the build goes back to the rebuild tier.
 //! - The rebuild tier runs each other mutant in its own rebuild of one reused
-//!   scratch copy, in the style of cargo-mutants.
+//!   scratch copy, in the style of cargo-mutants. There is no rebuild for a mutant
+//!   when the schema build shows that it does not compile.
 //!
 //! The parts are:
 //!
@@ -20,6 +21,7 @@
 //! - [`schema`] writes one file with a runtime switch at each site.
 //! - [`files`] walks the module tree and copies a source tree.
 //! - [`removal`] compiles, removes the mutants that break the build, and repeats.
+//!   [`refusal`] finds the ones that do not compile in a rebuild.
 //! - [`testrun`] runs nextest and the doctests and reads the results.
 //! - [`guard`], [`probe`] and [`process`] keep the machine safe: a mutant runs
 //!   only under a time limit and a memory limit. [`wrapper`] adds the compiler
@@ -49,6 +51,7 @@ mod operand_types;
 mod plan;
 mod probe;
 pub mod process;
+mod refusal;
 mod removal;
 pub mod report;
 mod rewrites;

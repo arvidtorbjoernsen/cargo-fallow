@@ -349,8 +349,8 @@ macro call before the code can declare the variable again.
 
 | Tier | Operators | How it runs |
 | --- | --- | --- |
-| `schema` | In a run of both tiers, each operator outside a constant context. Else, only the type-safe operators. | All mutants go into one build. At run time, a switch selects one mutant in each test process, so a mutant needs no compile of its own. If a mutant breaks the build, the removal loop removes it, and that mutant then runs as a rebuild. With `--tier schema`, it gets `compile_error`. |
-| `rebuild` | A mutant in a constant context of an operator that is not type-safe, a deleted arm with a `let` guard, a deleted struct field, a return value of an `impl Trait` type, and each mutant that the removal loop removed | Each mutant gets its own rebuild of one scratch copy that the command uses again for each mutant. The rebuild compiles only the test binaries of the selected tests. |
+| `schema` | In a run of both tiers, each operator outside a constant context. Else, only the type-safe operators. | All mutants go into one build. At run time, a switch selects one mutant in each test process, so a mutant needs no compile of its own. If a mutant breaks the build, the removal loop removes it, and that mutant goes to the rebuild tier. With `--tier schema`, it gets `compile_error`. |
+| `rebuild` | A mutant in a constant context of an operator that is not type-safe, a deleted arm with a `let` guard, a deleted struct field, a return value of an `impl Trait` type, and each mutant that the removal loop removed | Each mutant gets its own rebuild of one scratch copy that the command uses again for each mutant. The rebuild compiles only the test binaries of the selected tests. If the schema build shows that a mutant does not compile, there is no rebuild. |
 
 `relational-operator`, `logical-operator` and `negate-condition` are type-safe by
 construction. `arithmetic-operator`, `unary-operator`, `return-value`,
@@ -360,6 +360,18 @@ also go into the schema build. If one of them breaks the build, the removal loop
 finds it (from the compiler error, or by bisection) and moves it to the rebuild
 tier. In the rebuild tier, a mutant that does not compile gets the status
 `compile_error`.
+
+Many removed mutants are `return-value` mutants with `Default::default()` for a
+type that has no `Default`. A rebuild gives the same error. So cargo-fallow does not
+start one, and the mutant gets `compile_error` with a message of the schema build.
+The mutant still gets a rebuild when this error is not sufficient proof, for example:
+
+- Only one build of the library gives the error. Cargo makes one build for the unit
+  tests and one for the other targets. For example, a type with
+  `#[cfg_attr(test, derive(Default))]` has a `Default` in the unit tests only.
+- The rebuild does not compile the target that gives the error.
+- The function, or an item around it, has an attribute macro. The macro can change
+  the type of the body.
 
 Each round of the removal loop builds the unit tests and the integration tests
 with `cargo build --keep-going`, so one target with an error does not hide the

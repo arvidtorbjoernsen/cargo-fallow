@@ -37,6 +37,7 @@ use crate::mutation::journal::Journal;
 use crate::mutation::kill_matrix;
 use crate::mutation::plan::{Planned, keep_rebuild_only, lines_of, rewrites_of};
 use crate::mutation::process::{Exit, cargo, offline, run_to_files, stay_offline};
+use crate::mutation::refusal::Refusal;
 use crate::mutation::removal::{Build, CompilerError, parse_build};
 use crate::mutation::report::{
     Baseline, ErrorSummary, MapSource, MutantRow, RebuildInfo, SchemaInfo, SchemaStatus,
@@ -292,6 +293,8 @@ struct SchemaStage<'a> {
     unread: BTreeSet<u64>,
     /// The mutants that the removal loop removed, with the compiler message.
     removed: Vec<(u64, String)>,
+    /// The removed mutants that do not compile in a rebuild.
+    refused: BTreeMap<u64, Refusal>,
     /// The mutants of a schema that never compiled.
     never_compiled: bool,
 }
@@ -368,17 +371,18 @@ impl Engine<'_> {
         );
         let has_test = clean.nextest.pass + clean.doc.pass > 0;
         let journal = Journal::open_for(cached.as_ref(), self.options);
-        let tiers = (schema_setup.as_ref(), &clean_setup);
         let typecheck = self.typecheck();
+        let refused = std::mem::take(&mut schema.refused);
         let state = RunState {
             selector: selector.as_ref(),
             journal: journal.as_ref(),
             typecheck: typecheck.as_ref(),
+            refused: Some(&refused),
         };
         let all_jobs = (schema_jobs.clone(), rebuild_jobs.clone());
         let (mut stopped_by, resumed) = self.run_jobs(
             (schema_jobs, rebuild_jobs, excluded),
-            tiers,
+            (schema_setup.as_ref(), &clean_setup),
             state,
             has_test,
             &mut rows,
@@ -935,12 +939,19 @@ impl Engine<'_> {
     fn compile_each_target(&self, tree: TestTree<'_>, label: &str) -> io::Result<Build> {
         let start = Instant::now();
         let command = keep_going_command(tree, tree.build_jobs);
-        let (build, ran) = self.compile(command, label, BUILD_LIMIT)?;
-        if ran && !build.success {
-            return Ok(build);
+        let (first, ran) = self.compile(command, label, BUILD_LIMIT)?;
+        if ran && !first.success {
+            return Ok(first);
         }
         let limit = BUILD_LIMIT.saturating_sub(start.elapsed());
-        self.compile_within(tree, label, limit, &[])
+        let mut build = self.compile_within(tree, label, limit, &[])?;
+        // This command can make more builds of a target than the first command, and it
+        // stops at an error. So only the first command shows each build of a target.
+        build.built = first.built;
+        for error in &mut build.errors {
+            error.target = None;
+        }
+        Ok(build)
     }
 
     /// Builds `tree`. `targets` selects the binaries, and an empty list builds each
@@ -1348,6 +1359,8 @@ impl Engine<'_> {
             let picked = self.pick(state, setup, job);
             let done = if picked.empty && !setup.doctests {
                 Done::no_test()
+            } else if let Some(message) = state.refusal(setup, job, &picked) {
+                Done::of(Verdict::with_reason(Status::CompileError, message))
             } else {
                 let file = &self.files[job.planned.file];
                 let path = self.dirs.scratch.join(&file.path);
@@ -1725,6 +1738,22 @@ struct RunState<'a> {
     selector: Option<&'a Selector>,
     journal: Option<&'a Journal>,
     typecheck: Option<&'a Mutex<TypeCheck>>,
+    /// The mutants that do not compile in a rebuild of the package. `None` for the
+    /// tests of the workspace, because a member can enable a feature that adds a
+    /// `Default`.
+    refused: Option<&'a BTreeMap<u64, Refusal>>,
+}
+
+impl RunState<'_> {
+    /// The compiler message of a mutant that does not compile in a rebuild of the
+    /// picked tests.
+    fn refusal(&self, setup: &TierRun<'_>, job: &Job, picked: &Picked) -> Option<&str> {
+        let refusal = self.refused?.get(&job.planned.id)?;
+        let flags = build_targets(setup.targets.as_ref(), picked.suites.as_ref());
+        refusal
+            .applies_to(&flags)
+            .then_some(refusal.message.as_str())
+    }
 }
 
 /// The cache folder with the key of this source.

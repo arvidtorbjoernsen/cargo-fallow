@@ -37,6 +37,8 @@ use std::thread;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+pub use crate::graph::item_attrs::is_builtin_attribute;
+
 use crate::graph::extern_names::ExternName;
 use crate::graph::extract::{
     Binding, CodeInclude, DocInclude, DocPath, FileFacts, ItemFlags, ItemKind, Origin, RawItem,

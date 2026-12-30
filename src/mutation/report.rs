@@ -59,7 +59,7 @@ pub struct MutantRow {
     pub killers: Vec<String>,
     /// True when the mutant got a second run.
     pub retried: bool,
-    /// True when the mutant broke the schema and then ran in a rebuild.
+    /// True when the mutant broke the schema, so the removal loop removed it.
     pub removed_from_schema: bool,
     /// True when a `cfg` attribute is on an enclosing item.
     pub under_cfg: bool,

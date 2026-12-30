@@ -540,7 +540,7 @@ const MAX_RETURN_VALUES: usize = 8;
 /// return type.
 ///
 /// A type with no entry gets `Default::default()`. That does not compile for each
-/// type, and a mutant that does not compile only costs one failed compile. A raw
+/// type, but the schema build finds most of these mutants at the same time. A raw
 /// pointer or a trait object has no such value, so it stays out. A reference uses
 /// a leaked `Vec` or `Box`, an array repeats each element value, and
 /// `impl Iterator` uses an empty or one-item iterator.

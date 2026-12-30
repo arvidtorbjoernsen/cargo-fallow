@@ -162,6 +162,7 @@ impl Engine<'_> {
             // A compile error needs no test, so a later run can read it.
             journal: phase.journal,
             typecheck: phase.typecheck,
+            refused: None,
         };
         let trees = selections(phase.clean, &select);
         let (schema_jobs, stopped) =
@@ -195,6 +196,7 @@ impl Engine<'_> {
             selector: None,
             journal: None,
             typecheck: None,
+            refused: None,
         };
         let mut stopped = match schema_setup {
             Some(setup) => self.run_schema_jobs(schema_jobs, setup, state, rows)?,

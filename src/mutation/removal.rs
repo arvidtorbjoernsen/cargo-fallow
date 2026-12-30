@@ -37,10 +37,20 @@ pub struct CompilerError {
     pub message: String,
     /// For each primary span, the span and then its macro call sites.
     pub spans: Vec<Vec<SpanAt>>,
+    /// The target of the build. `None` when the command stopped at this error, so it
+    /// did not show the other builds of the target.
+    pub target: Option<Target>,
+}
+
+/// A cargo target of the package.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+pub struct Target {
+    pub kind: Vec<String>,
+    pub name: String,
 }
 
 /// A byte range in one file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SpanAt {
     /// The file, as rustc writes it.
     pub file: String,
@@ -57,11 +67,14 @@ pub struct Build {
     pub success: bool,
     /// The compiler errors.
     pub errors: Vec<CompilerError>,
+    /// The number of builds of each target that passed.
+    pub built: BTreeMap<Target, usize>,
 }
 
 #[derive(Deserialize)]
 struct CargoLine {
     reason: String,
+    target: Option<Target>,
     message: Option<RustcMessage>,
     success: Option<bool>,
 }
@@ -103,7 +116,15 @@ pub fn parse_build(stdout: &str) -> Build {
         };
         match (parsed.reason.as_str(), parsed.message) {
             ("compiler-message", Some(message)) if is_error(&message) => {
-                build.errors.push(convert(message));
+                build.errors.push(CompilerError {
+                    target: parsed.target,
+                    ..convert(message)
+                });
+            }
+            ("compiler-artifact", _) => {
+                if let Some(target) = parsed.target {
+                    *build.built.entry(target).or_default() += 1;
+                }
             }
             ("build-finished", _) => build.success = parsed.success.unwrap_or(false),
             _ => {}
@@ -138,6 +159,7 @@ fn convert(message: RustcMessage) -> CompilerError {
             .unwrap_or_default()
             .to_owned(),
         spans,
+        target: None,
     }
 }
 
@@ -998,7 +1020,7 @@ fn select(
 }
 
 /// Returns the owner of the first span of `chain` that is in a generated file.
-fn owner_of_chain(
+pub fn owner_of_chain(
     files: &[CrateFile],
     rendered: &[Rendered],
     chain: &[SpanAt],
@@ -1064,6 +1086,7 @@ mod tests {
                 start,
                 end: start + needle.len(),
             }]],
+            target: None,
         }
     }
 
@@ -1071,13 +1094,14 @@ mod tests {
         Build {
             success: false,
             errors,
+            ..Build::default()
         }
     }
 
     fn pass() -> Build {
         Build {
             success: true,
-            errors: Vec::new(),
+            ..Build::default()
         }
     }
 
@@ -1675,13 +1699,13 @@ mod tests {
     fn cargo_lines_are_parsed() {
         let stdout = concat!(
             "not json\n",
-            r#"{"reason":"compiler-artifact","package_id":"x"}"#,
+            r#"{"reason":"compiler-artifact","package_id":"x","target":{"kind":["lib"],"name":"a"}}"#,
             "\n",
             r#"{"reason":"compiler-message","message":{"level":"warning","message":"w","code":null,"spans":[]}}"#,
             "\n",
             r#"{"reason":"compiler-message","message":{"level":"error","message":"aborting due to 1 previous error","code":null,"spans":[]}}"#,
             "\n",
-            r#"{"reason":"compiler-message","message":{"level":"error","message":"mismatched\nsecond","code":{"code":"E0308"},"spans":[{"file_name":"a/b.rs","byte_start":1,"byte_end":2,"is_primary":false,"expansion":null},{"file_name":"c.rs","byte_start":3,"byte_end":4,"is_primary":true,"expansion":{"span":{"file_name":"d.rs","byte_start":5,"byte_end":6,"is_primary":true,"expansion":null}}}]}}"#,
+            r#"{"reason":"compiler-message","target":{"kind":["bin"],"name":"b"},"message":{"level":"error","message":"mismatched\nsecond","code":{"code":"E0308"},"spans":[{"file_name":"a/b.rs","byte_start":1,"byte_end":2,"is_primary":false,"expansion":null},{"file_name":"c.rs","byte_start":3,"byte_end":4,"is_primary":true,"expansion":{"span":{"file_name":"d.rs","byte_start":5,"byte_end":6,"is_primary":true,"expansion":null}}}]}}"#,
             "\n",
             r#"{"reason":"build-finished","success":false}"#,
             "\n",
@@ -1695,6 +1719,12 @@ mod tests {
         assert_eq!(error.spans.len(), 1);
         assert_eq!(error.spans[0].len(), 2);
         assert_eq!(error.spans[0][1].file, "d.rs");
+        let target = |kind: &str, name: &str| Target {
+            kind: vec![kind.to_owned()],
+            name: name.to_owned(),
+        };
+        assert_eq!(error.target, Some(target("bin", "b")));
+        assert_eq!(build.built, [(target("lib", "a"), 1)].into());
         assert!(parse_build(r#"{"reason":"build-finished","success":true}"#).success);
     }
 }
