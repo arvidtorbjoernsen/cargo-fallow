@@ -107,6 +107,9 @@ fn run(files: &[(&str, &str)], flags: &[&str]) -> Run {
         // The cache of a fixture goes to the target folder. A shared folder of the
         // outer run gives a map from an earlier run.
         .env_remove("CARGO_TARGET_DIR")
+        // CI turns incremental builds off. They are on for users, and such a build can
+        // give one error more than one time.
+        .env_remove("CARGO_INCREMENTAL")
         .args([
             "mutation",
             "--report-only",
@@ -787,6 +790,32 @@ mod tests {
         "{}",
         schema.report
     );
+}
+
+/// One build then gives the error of one mutant two times, and the other build has a
+/// `Default`, so the mutant compiles there and no test detects it.
+#[test]
+fn a_file_that_two_modules_share_keeps_the_rebuild_of_a_return_value() {
+    let lib = |second: &str| {
+        format!(
+            "#[cfg_attr(test, derive(Default))]\npub struct A(pub u8);\npub mod shared;\n{second}\n\
+             #[cfg(test)]\nmod t {{\n    #[test]\n    fn x() {{\n        crate::shared::f();\n    }}\n}}\n"
+        )
+    };
+    let shared = "pub fn f() -> crate::A {\n    crate::A(7)\n}\n";
+    for second in [
+        "#[path = \"shared.rs\"]\npub mod second;",
+        "pub mod second {\n    include!(\"shared.rs\");\n}",
+    ] {
+        let files = [
+            ("src/lib.rs", &*lib(second)),
+            ("src/shared.rs", shared),
+            ("tests/it.rs", "#[test]\nfn t() {}\n"),
+        ];
+        let all = run(&files, &["--tier", "all"]);
+        let mutant = all.find("{ Default::default() }");
+        assert_eq!(mutant["status"], "survived", "{second}\n{}", all.report);
+    }
 }
 
 #[test]

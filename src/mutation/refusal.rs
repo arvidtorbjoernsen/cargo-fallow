@@ -88,8 +88,8 @@ impl<'a> Refusals<'a> {
             self.built.clone_from(&build.built);
             return;
         }
-        // One build gives an error at one place one time, if no two modules of the crate
-        // have the same path to one file.
+        // One build gives an error at one place one time. The engine does not use the
+        // result when a crate can compile one file two times.
         let mut counts = BTreeMap::new();
         for (index, error) in build.errors.iter().enumerate() {
             let (Some(TRAIT_NOT_IMPLEMENTED), Some(target)) =
