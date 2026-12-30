@@ -16,7 +16,13 @@ pub(super) struct GateArgs {
     /// With `--fail-on-no-coverage`: do not count the mutant with this id. The mutant
     /// keeps the status `no_coverage`, and it runs when a test executes it. The flag
     /// can repeat. An id that names no mutant of the run changes nothing.
-    #[arg(long, value_name = "ID", requires = "fail_on_no_coverage", value_parser = mutant_id_arg)]
+    #[arg(
+        long,
+        value_name = "ID",
+        requires = "fail_on_no_coverage",
+        conflicts_with_all = ["inspect", "list", "from_report"],
+        value_parser = mutant_id_arg
+    )]
     allow_no_coverage: Vec<String>,
 }
 
@@ -74,13 +80,17 @@ mod tests {
 
     #[test]
     fn a_gate_flag_needs_a_run_and_an_allowed_id_needs_its_gate() {
-        for flag in ["--fail-on-timeout", "--fail-on-no-coverage"] {
+        for flag in [
+            &["--fail-on-timeout"][..],
+            &["--fail-on-no-coverage"],
+            &["--allow-no-coverage", ID],
+        ] {
             for mode in [
                 &["--list"][..],
                 &["--inspect", ID],
                 &["--from-report", "r.json"],
             ] {
-                let args = [&[flag][..], mode].concat();
+                let args = [flag, mode].concat();
                 assert!(
                     matches!(run(&args), Parsed::Exit(EXIT_INVALID_INPUT)),
                     "{args:?}"

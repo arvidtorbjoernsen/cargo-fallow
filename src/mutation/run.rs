@@ -132,8 +132,8 @@ pub struct Options {
     pub exclude: Vec<String>,
     /// The ref of `--in-diff`.
     pub in_diff: Option<String>,
-    /// The gate flags of `--fail-on-survivors`, `--fail-on-timeout`,
-    /// `--fail-on-no-coverage` and `--allow-no-coverage`.
+    /// The survivor gate, and the gates of `--fail-on-timeout` and
+    /// `--fail-on-no-coverage`.
     pub gates: GateFlags,
     /// The id of `--inspect`.
     pub inspect: Option<String>,

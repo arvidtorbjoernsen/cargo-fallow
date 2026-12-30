@@ -176,7 +176,11 @@ fn survivors_exit_0_without_the_gate_and_1_with_the_gate_in_each_format() {
 fn an_uncovered_mutant_fails_the_run_until_the_command_accepts_it() {
     let source = fixture(&[("src/lib.rs", KNOWN)]);
     let id = id_on_line(source.path(), 13);
-    let gated = mutants(source.path(), &with(&["--fail-on-no-coverage"]));
+    // The fixture has a survivor, so only the explicit gates can fail the run.
+    let gated = mutants(
+        source.path(),
+        &with(&["--no-findings-gate", "--fail-on-no-coverage"]),
+    );
     assert_eq!(gated.code, Some(1), "{}", gated.stderr);
     let accepted = mutants(
         source.path(),
@@ -185,6 +189,7 @@ fn an_uncovered_mutant_fails_the_run_until_the_command_accepts_it() {
             "schema",
             "--format",
             "json",
+            "--no-findings-gate",
             "--fail-on-timeout",
             "--fail-on-no-coverage",
             "--allow-no-coverage",

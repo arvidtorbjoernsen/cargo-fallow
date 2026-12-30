@@ -129,7 +129,7 @@ gives the number of these mutants.
 
 If `--time-budget` or `--max-mutants` leaves mutants `pending` and none
 survived, the gate reports `warn`. The command exits 0 because you set the
-limit. A survivor still gives `fail`.
+limit, unless another enforced gate failed. A survivor still gives `fail`.
 
 A low-memory stop causes exit code 2 when an enforced gate reports `warn` and
 no enforced gate failed. The command keeps the journal after each stop.
