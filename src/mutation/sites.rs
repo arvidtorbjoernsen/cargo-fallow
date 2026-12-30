@@ -12,10 +12,11 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use ra_ap_syntax::ast::{self, HasName};
+use ra_ap_syntax::ast::{self, HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken};
 
-use crate::attrs::{AttrClass, attributes_of, plain_name};
+use crate::attrs::{AttrClass, applied_bodies, attributes_of, plain_name};
+use crate::graph::is_builtin_attribute;
 use crate::modules::ModuleDecl;
 use crate::mutation::equivalent::{self, Reason};
 use crate::mutation::id::{IdInput, mutant_id};
@@ -167,6 +168,31 @@ pub fn function_ranges(source: &str, edition: Edition) -> Vec<Range<usize>> {
             }
         }
         ranges
+    })
+    .unwrap_or_default()
+}
+
+/// The range of each item with an attribute that can be a macro, in the original
+/// source. A source that does not parse gives no range.
+pub fn attribute_macro_ranges(source: &str, edition: Edition) -> Vec<Range<usize>> {
+    let offsets = OffsetMap::new(source);
+    let can_be_macro = |body: &String| {
+        let path = body.split(['(', '=']).next().unwrap_or(body);
+        !is_builtin_attribute(path)
+    };
+    with_parsed(source, edition, |file, _| {
+        file.syntax()
+            .descendants()
+            .filter_map(ast::Item::cast)
+            .filter(|item| {
+                item.attrs()
+                    .any(|attr| applied_bodies(&attr).iter().any(can_be_macro))
+            })
+            .map(|item| {
+                let range = range_of(item.syntax());
+                offsets.original(range.start)..offsets.original(range.end)
+            })
+            .collect()
     })
     .unwrap_or_default()
 }

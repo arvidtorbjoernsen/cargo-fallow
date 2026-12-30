@@ -6525,7 +6525,7 @@
         },
         "removed_from_schema": {
           "type": "boolean",
-          "description": "True when the mutant broke the schema and then ran in a rebuild."
+          "description": "True when the mutant broke the schema, so the removal loop removed it."
         },
         "under_cfg": {
           "type": "boolean",

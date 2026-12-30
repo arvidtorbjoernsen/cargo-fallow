@@ -1,11 +1,12 @@
 //! The probe and the removal loop for the schema build.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 
 use super::{Engine, SchemaStage, summarize};
 use crate::mutation::id::id_text;
+use crate::mutation::refusal::{Refusal, Refusals};
 use crate::mutation::removal::{
     LoopResult, Removal, RoundRecord, render_all, run_loop, site_mutants,
 };
@@ -51,7 +52,7 @@ impl Engine<'_> {
         let start = site_mutants(self.files).collect();
         // Probe first so Cargo can reuse the last successful build for the baseline.
         let mut probed = self.probe_schema(package, &mut writer, &start)?;
-        let (result, bytes) = self.removal_loop(&mut writer, tree, start, "round")?;
+        let (result, bytes, refused) = self.removal_loop(&mut writer, tree, start, "round")?;
         info.schema_bytes = bytes;
         info.round_log.clone_from(&result.log);
         info.last_errors = summarize(&result.last_errors);
@@ -101,6 +102,7 @@ impl Engine<'_> {
             kept: result.kept,
             read: probed.read,
             removed,
+            refused,
             never_compiled: false,
         })
     }
@@ -133,7 +135,7 @@ impl Engine<'_> {
         let Some(writer) = &mut stage.writer else {
             return Ok(BTreeSet::new());
         };
-        let (result, _) = self.removal_loop(writer, tree, start, "workspace-round")?;
+        let (result, ..) = self.removal_loop(writer, tree, start, "workspace-round")?;
         let info = &mut stage.info;
         // The rounds of the package build come first in the report.
         let before = u32::try_from(info.round_log.len()).unwrap_or(u32::MAX);
@@ -208,21 +210,24 @@ impl Engine<'_> {
     }
 
     /// Runs the removal loop on `tree` from the mutants in `start`. Also returns the
-    /// size of the last schema.
+    /// size of the last schema and the mutants that do not compile in a rebuild.
     fn removal_loop(
         &self,
         writer: &mut SchemaWriter<'_>,
         tree: TestTree<'_>,
         start: BTreeSet<u64>,
         label: &str,
-    ) -> io::Result<(LoopResult, usize)> {
+    ) -> io::Result<(LoopResult, usize, BTreeMap<u64, Refusal>)> {
         let mut round = 0_u32;
         let mut size = 0;
+        let mut refusals = Refusals::new(self.files);
         let result = run_loop(self.files, start, |rendered| {
             round += 1;
             size = writer.write(rendered)?;
-            self.compile_each_target(tree, &format!("{label}-{round:02}"))
+            let build = self.compile_each_target(tree, &format!("{label}-{round:02}"))?;
+            refusals.read(rendered, &build);
+            Ok(build)
         })?;
-        Ok((result, size))
+        Ok((result, size, refusals.finish()))
     }
 }

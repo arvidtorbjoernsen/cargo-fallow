@@ -109,6 +109,7 @@ mod tests {
         Build {
             success: false,
             errors,
+            ..Build::default()
         }
     }
 
@@ -125,7 +126,7 @@ mod tests {
             } else {
                 Build {
                     success: true,
-                    errors: Vec::new(),
+                    ..Build::default()
                 }
             })
         }) else {
