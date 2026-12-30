@@ -1,5 +1,7 @@
 //! The command-line interface.
 
+mod api;
+mod audit;
 mod duplication;
 mod health;
 mod lookup;
@@ -110,6 +112,8 @@ pub enum Parsed {
     Api(Box<crate::api::ApiOptions>),
     /// Run `mutation`.
     Mutation(Box<crate::mutation::run::Options>),
+    /// Run `audit`.
+    Audit(Box<crate::audit::Options>),
     /// Run the hidden worker of `dead-code --precise`.
     PreciseWorker(crate::visibility::precise::WorkerArgs),
     /// Run `init`.
@@ -424,6 +428,9 @@ enum Command {
     Mutation(Box<MutationArgs>),
     /// Report public API changes of published libraries against `--base <REF>`.
     Api(crate::api::ApiArgs),
+    /// Judge a change: a `pass`, `warn` or `fail` verdict on the findings that
+    /// it introduces, and a review brief.
+    Audit(audit::AuditArgs),
     /// Explain a rule: its meaning, an example, and the fix.
     Explain(crate::explain::ExplainArgs),
     /// Apply `auto_fixable` edits for unused/misplaced dependencies and
@@ -800,7 +807,8 @@ fn build_parsed(cli: Cli, explicit_format: bool) -> Result<Parsed, CliError> {
         Some(Command::Architecture(args)) => Ok(build_architecture(args, resolved)),
         Some(Command::Health(args)) => Ok(health::build(args, resolved)),
         Some(Command::Mutation(args)) => build_mutation(*args, resolved),
-        Some(Command::Api(args)) => build_api(args, resolved),
+        Some(Command::Api(args)) => api::build(args, resolved),
+        Some(Command::Audit(args)) => audit::build(&args, resolved, explicit_format),
         Some(other) => build_utility(other, resolved, explicit_format),
     }
 }
@@ -890,7 +898,8 @@ fn build_utility(
         | Command::Architecture(_)
         | Command::Health(_)
         | Command::Mutation(_)
-        | Command::Api(_) => unreachable!("analysis commands are dispatched in build_parsed"),
+        | Command::Api(_)
+        | Command::Audit(_) => unreachable!("analysis commands are dispatched in build_parsed"),
     }
 }
 
@@ -961,29 +970,6 @@ fn build_architecture(args: ArchitectureArgs, resolved: ResolvedGlobal) -> Parse
         spec: Box::new(spec),
         format: resolved.format,
     }
-}
-
-fn build_api(args: crate::api::ApiArgs, resolved: ResolvedGlobal) -> Result<Parsed, CliError> {
-    let Some(base) = resolved.global.changed_since else {
-        return Err(CliError::new(
-            ErrorCode::InvalidArgument,
-            "`cargo fallow api` requires `--base <REF>` (or `--changed-since <REF>`)",
-        )
-        .with_help("Pass `--base origin/main` to compare published library APIs."));
-    };
-    let mut api_scope = resolved.scope;
-    api_scope.changed_since = None;
-    Ok(Parsed::Api(Box::new(crate::api::ApiOptions {
-        manifest_path: resolved.global.manifest_path,
-        format: resolved.format,
-        quiet: resolved.quiet,
-        scope: api_scope,
-        cargo_flags: resolved.cargo_flags,
-        base,
-        gate_policy: resolved.gate_policy,
-        public_crate: args.public_crate,
-        all_published: args.all_published,
-    })))
 }
 
 fn build_fix(args: crate::fix::FixArgs, resolved: ResolvedGlobal) -> Result<Parsed, CliError> {

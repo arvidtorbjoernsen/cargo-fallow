@@ -314,7 +314,7 @@ impl CheckReport {
                     } else {
                         EXIT_OK
                     },
-                    mutants_line: None,
+                    note: None,
                     gates: &self.gate_outcomes,
                     rows: &self.log().rows,
                 },

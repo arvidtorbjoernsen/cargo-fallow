@@ -27,7 +27,8 @@ use crate::visibility::config::VisibilityOptions;
 /// The options of a combined, `dead-code`, or `health` run.
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// Report kind: `"combined"`, `"dead-code"`, or `"health"`.
+    /// Report kind: `"combined"`, `"dead-code"`, `"health"`, or `"audit"` for
+    /// the runs that `audit` compares.
     pub kind: &'static str,
     /// The `Cargo.toml` of the workspace, when the user gave one.
     pub manifest_path: Option<PathBuf>,
@@ -209,14 +210,17 @@ impl Options {
     pub fn spec(&self) -> Result<RunSpec, CliError> {
         let checks = self.selected_checks()?;
         let enforced = RunSpec::enforced_gates(&checks, self.gate_policy, self.fail_on_parse_error);
+        let audits = self.kind == "audit";
         let growth = Growth {
             base: checks
                 .contains(&CheckName::Size)
                 .then(|| self.base.clone())
                 .flatten(),
             staged: self.staged,
+            work_tree: audits,
         };
-        let counts_health = self.kind != "dead-code"
+        let counts_health = !audits
+            && self.kind != "dead-code"
             && (checks.contains(&CheckName::Complexity)
                 || checks.contains(&CheckName::Size)
                 || self.kind == "combined");
@@ -239,7 +243,10 @@ impl Options {
             production: self.production,
             ..CloneSearch::default()
         };
-        let narrowed = growth.compares() || self.limits.has_override() || clones.narrows();
+        // The base run of an audit has no growth gate. Both runs judge stale
+        // suppressions, so that the comparison sees them on each side.
+        let narrowed =
+            (growth.compares() && !audits) || self.limits.has_override() || clones.narrows();
         Ok(RunSpec {
             manifest_path: self.manifest_path.clone(),
             cargo_flags: self.cargo_flags.clone(),
