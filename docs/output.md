@@ -81,9 +81,9 @@ cargo fallow --format badge --quiet > fallow-badge.svg
 ## Save and reuse a report
 
 Bare `cargo fallow`, `dead-code`, `health`, `architecture`, `duplication`,
-`api`, `audit`, `mutation` and `report` accept these output options. `audit`
-does not accept `--lean`, and its `--brief` and `--decisions` do not accept
-`--sarif-file`.
+`api`, `audit`, `security`, `flags`, `mutation` and `report` accept these output
+options. `audit` does not accept `--lean`, and its `--brief` and `--decisions`
+do not accept `--sarif-file`.
 
 | Option | Effect |
 | --- | --- |
@@ -93,9 +93,14 @@ does not accept `--lean`, and its `--brief` and `--decisions` do not accept
 | `--pretty` | Indent JSON. Full reports already have indentation. |
 | `--lean` | With `--format json`, write compact JSON with `profile: "lean"`. Add `--pretty` for indentation. |
 
-Use separate file names in existing folders. A path to a `Cargo.toml`,
-a `Cargo.lock` or an `.rs` file gives exit code 2. Relative file names start at
-the current directory. Each analysis writes the files even if a gate fails.
+Use separate file names in existing folders. An output file cannot replace an
+input of the run. A path to a `Cargo.toml`, a `Cargo.lock`, an `.rs` file or the
+configured baseline gives exit code 2, also through a link. The same rule applies
+to `--save-snapshot`, `tests map --out` and `--save-baseline`, but
+`--save-baseline` can replace the configured baseline. `report` checks the
+workspace of the current directory and of each output file. Without a workspace
+that Cargo can read, it checks only the file names and its own inputs. Relative
+file names start at the current directory. Each analysis writes the files even if a gate fails.
 The progress lines stay on stderr. Trace and inspection modes and
 `mutation --from-report` do not accept these options.
 
@@ -178,9 +183,9 @@ into quotes. When the run has an error,
 `github-annotations` writes an `::error` command, and `github-summary` writes
 a short summary.
 
-Each analysis supports `compact`, `markdown`, `github-annotations`,
-`github-summary` and the comment and review formats. The other commands do not
-have them. `inspect`, `guard`, `trace`, `--trace`, `mutation --inspect` and
+Each analysis, `security` and `flags` support `compact`, `markdown`,
+`github-annotations`, `github-summary` and the comment and review formats. The
+other commands do not have them. `inspect`, `guard`, `trace`, `--trace`, `mutation --inspect` and
 `mutation --from-report` have only
 `human` and `json`, and exit 2 with another format. A `mutants --list` run has
 no findings, so these formats show no mutant.
@@ -198,7 +203,8 @@ The gates of `check` are the gates of the checks that ran: `parse-error`,
 `health-findings` (complexity), `duplication-findings`,
 `duplication-threshold` (dupes), `health-coverage-gaps` (`health
 --coverage-gaps`) and `test-integrity-findings` (preview
-`test-integrity`). The gates `parse-error`,
+`test-integrity`). `security` has the `security-findings` gate, and `flags`
+has the `flag-findings` gate. The gates `parse-error`,
 `error-severity-findings`, `health-findings`, `duplication-findings`,
 `duplication-threshold` and `stale-baseline` have the same name as a gate of
 the JavaScript CLI. The gates `unused-files`, `visibility-findings`,

@@ -37,6 +37,7 @@ See "Module layers" in `CONTRIBUTING.md` for the nine-layer import order and its
 - `src/workspace.rs` runs `cargo metadata` and builds the model. It also holds
   `CargoArgs`, `parse_edition`, `Diagnostic` and `diagnostics`, and runs
   `cargo check` and `rustfmt` for `fix`, and `cargo tree` for `deps`.
+  It refuses an output file that is an input of the workspace.
 - `src/check/` holds the `check` command: the static checks in one run, the
   combined report and the hotspots attachment.
 - `src/gates.rs` computes the parse gate and holds `count_gate` and gate file
@@ -109,6 +110,9 @@ See "Module layers" in `CONTRIBUTING.md` for the nine-layer import order and its
   trend of `check`. `src/trace/` holds the shared parts of `--trace`.
 - `src/coverage_gaps/` holds the `coverage-gaps` check of `health`: the code
   that no test runs, from LCOV data or from the module graph.
+- `src/security/` holds the opt-in `security` command and `src/flags/` the opt-in
+  `flags` command. No other command runs them. `src/structure/visit.rs` gives
+  them one value for each source file.
 - `src/test_integrity/` holds the preview `test-integrity` rules on the syntax
   trees and the workspace module graph.
 
