@@ -71,9 +71,14 @@ cat > "$STUB_DIR/cargo-fallow" << 'STUB'
 #!/usr/bin/env bash
 format=human
 previous=""
+# The probe of a command is not a run, so the log does not have it.
+if [ "${2:-}" = "--help" ]; then exit "${STUB_HELP_EXIT:-0}"; fi
+if [ "${1:-}" = "--version" ]; then echo "cargo-fallow 0.8.0"; exit 0; fi
 for arg in "$@"; do
   printf '%s\n' "$arg" >> "$STUB_LOG"
   [ "$previous" = "--format" ] && format="$arg"
+  # Like the real command, an error document comes with no SARIF file.
+  if [ "$previous" = "--sarif-file" ] && [ -n "$STUB_SARIF" ] && [ "${STUB_EXIT:-0}" -le 1 ]; then cat "$STUB_SARIF" > "$arg"; fi
   previous="$arg"
 done
 printf '\n' >> "$STUB_LOG"
@@ -82,6 +87,10 @@ case "$format" in
   json) cat "$STUB_JSON" ;;
   sarif) cat "$STUB_SARIF" ;;
   human) echo "stub human report" ;;
+  pr-comment-github | review-github)
+    echo "stub $format"
+    exit "${STUB_FORM_EXIT:-${STUB_EXIT:-0}}"
+    ;;
 esac
 exit "${STUB_EXIT:-0}"
 STUB
@@ -205,6 +214,13 @@ OUT="$(jq -c '.findings = [range(25) as $i | {crate: "c", change: "changed", pat
   summary "$WORK/api-many.json" "" 1 50)"
 assert_contains "$OUT" "#### API changes (20 of 25)" "api: at most 20 rows"
 assert_contains "$OUT" "| c | changed | \`c::f0\` | \`a'b\\|c\` ->  |" "api: a backtick and a pipe in a cell, and an empty after"
+OUT="$(summary "$FIXTURES/audit.json" "$FIXTURES/audit.sarif" 1 50)"
+assert_contains "$OUT" "### cargo fallow audit" "audit: the title"
+assert_contains "$OUT" "Verdict: fail. 1 introduced, 2 inherited." "audit: the verdict line"
+assert_contains "$OUT" "| \`audit-verdict\` | fail | yes |" "audit: the gate row"
+assert_equals "$(printf '%s\n' "$OUT" | grep -c '(inherited) |$')" "2" "audit: each inherited finding has a mark"
+OUT="$(summary "$FIXTURES/audit.json" "$FIXTURES/audit.sarif" 1 1)"
+assert_not_contains "$OUT" "(inherited)" "audit: the finding that counts comes before the inherited findings"
 OUT="$(summary "$FIXTURES/error.json" "" 2 50)"
 assert_contains "$OUT" "The run failed with exit code 2: the manifest" "an error document gives the message"
 assert_contains "$OUT" "- Code: \`CARGO_FALLOW_MANIFEST_NOT_FOUND\`" "an error document gives the code"
@@ -481,7 +497,7 @@ run_analyze INPUT_COMMAND=health INPUT_BASE=origin/main INPUT_FORMAT=json
 assert_equals "$(call_args 1)" "health --base origin/main --format json " "health: base becomes --base"
 run_analyze INPUT_COMMAND=architecture INPUT_BASE=origin/main INPUT_PACKAGE=x INPUT_FORMAT=json
 assert_equals "$(call_args 1)" "architecture --format json " "architecture: base and mutation inputs give no flags"
-assert_contains "$OUT" "The 'base' input applies only to combined, health, api and mutation" "architecture: base gives a warning"
+assert_contains "$OUT" "The 'base' input applies only to combined, health, api, audit and mutation" "architecture: base gives a warning"
 assert_contains "$OUT" "The mutation-* inputs apply only to command: mutation" "architecture: mutation inputs give a warning"
 
 run_analyze INPUT_COMMAND=combined INPUT_MANIFEST_PATH="crates/a b/Cargo.toml" INPUT_FORMAT=json
@@ -871,6 +887,13 @@ GH_COMMENTS="$WORK/comments-check.json" run_comment PR_NUMBER=7 RESULTS_FILE="$F
 assert_contains "$(cat "$GH_LOG")" "-X PATCH repos/o/r/issues/comments/42" "comment: a clean run updates an old comment"
 GH_COMMENTS="$WORK/comments-none.json" run_comment PR_NUMBER=7 RESULTS_FILE="$FIXTURES/check-clean.json" FALLOW_COMMAND=check EXIT_CODE=1
 assert_contains "$(cat "$GH_LOG")" "-X POST" "comment: a run with exit code 1 is not clean"
+# An audit with only inherited findings has nothing to report.
+jq '.findings |= map(select(.introduced == false)) | .total_issues = (.findings | length) | .gate_outcomes[].status = "pass"' \
+  "$FIXTURES/audit.json" > "$WORK/audit-pass.json"
+GH_COMMENTS="$WORK/comments-none.json" run_comment PR_NUMBER=7 RESULTS_FILE="$WORK/audit-pass.json" FALLOW_COMMAND=audit
+assert_equals "$(grep -c -- '-X POST' "$GH_LOG")" "0" "comment: an audit with only inherited findings is clean"
+GH_COMMENTS="$WORK/comments-none.json" run_comment PR_NUMBER=7 RESULTS_FILE="$FIXTURES/audit.json" FALLOW_COMMAND=audit
+assert_contains "$(cat "$GH_LOG")" "-X POST" "comment: an audit with an introduced finding is not clean"
 jq '.gate_outcomes["parse-error"].status = "warn"' "$FIXTURES/check-clean.json" > "$WORK/check-warn.json"
 GH_COMMENTS="$WORK/comments-none.json" run_comment PR_NUMBER=7 RESULTS_FILE="$WORK/check-warn.json" FALLOW_COMMAND=check
 assert_contains "$(cat "$GH_LOG")" "-X POST" "comment: a run with a warned gate is not clean"
@@ -947,6 +970,161 @@ assert_equals "$(call_args 1)" "--changed-since 0123abc00123abc00123abc00123abc0
 run_analyze INPUT_COMMAND=combined INPUT_FORMAT=json INPUT_BASE=auto INPUT_SAVE_BASELINE=b.json PR_BASE_SHA=0123abc00123abc00123abc00123abc00123abc0
 assert_equals "$CODE" "0" "scope: base=auto with save-baseline skips auto base"
 assert_equals "$(call_args 1)" "--save-baseline b.json --format json " "scope: base=auto with save-baseline passes only save-baseline"
+
+# --- the audit command of analyze.sh ------------------------------------------
+
+echo "analyze.sh audit"
+run_audit() {
+  run_analyze INPUT_COMMAND=audit STUB_JSON="$FIXTURES/audit.json" STUB_SARIF="$FIXTURES/audit.sarif" STUB_EXIT=1 "$@"
+}
+# The arguments of the JSON run, without the path of the SARIF log.
+audit_args() { call_args 1 | sed 's| --sarif-file [^ ]*/cargo-fallow-results.sarif | |'; }
+run_audit INPUT_BASE=origin/main PR_BASE_SHA="$SHA_B"
+assert_equals "$CODE" "0" "audit: a failed verdict does not stop the report steps"
+assert_equals "$(audit_args)" "audit --base origin/main --format json " "audit: base becomes --base"
+assert_contains "$(call_args 1)" "--sarif-file $(cd "$CASE_DIR/artifacts" && pwd -P)/cargo-fallow-results.sarif " "audit: the JSON run writes the SARIF log"
+assert_equals "$(calls_made)" "4" "audit: no SARIF run of its own"
+assert_equals "$(cat "$(output_of sarif)")" "$(cat "$FIXTURES/audit.sarif")" "audit: the sarif output is the log of the JSON run"
+assert_equals "$(call_args 3)" "audit --base origin/main --format pr-comment-github --quiet " "audit: the comment run has the same base"
+assert_equals "$(output_of exit-code)" "1" "audit: the verdict is the exit code"
+assert_equals "$(output_of gates-failed)" "audit-verdict" "audit: the failed gate"
+assert_equals "$(cat "$(output_of pr-comment)")" "stub pr-comment-github" "audit: the pr-comment output is the comment file"
+assert_equals "$(cat "$(output_of review)")" "stub review-github" "audit: the review output is the review file"
+run_audit INPUT_FORMAT=json PR_BASE_SHA="$SHA_B" STUB_FORM_EXIT=2
+assert_equals "$(audit_args)" "audit --base $SHA_B --format json " "audit: no base takes the pull request base"
+assert_equals "$(output_of review)" "" "audit: a failed review run gives an empty output"
+assert_equals "$(output_of exit-code)" "1" "audit: a failed review run does not change the verdict"
+run_audit INPUT_FORMAT=json PUSH_BEFORE_SHA="$SHA_A" GITHUB_REF=refs/heads/main DEFAULT_BRANCH=main
+assert_equals "$(audit_args)" "audit --base $SHA_A --format json " "audit: a push to the default branch takes the commit before the push"
+run_audit INPUT_FORMAT=json PUSH_BEFORE_SHA="$SHA_A" GITHUB_REF=refs/heads/feat DEFAULT_BRANCH=main
+assert_equals "$(audit_args)" "audit --base refs/remotes/origin/main --format json " "audit: a push to another branch takes the default branch"
+run_audit INPUT_FORMAT=json PUSH_BEFORE_SHA="$SHA_A" GITHUB_REF=refs/heads/feat DEFAULT_BRANCH=main INPUT_BASE=dev
+assert_equals "$(audit_args)" "audit --base dev --format json " "audit: the base input wins over the default branch"
+run_audit INPUT_FORMAT=json PUSH_BEFORE_SHA="$SHA_A" GITHUB_REF=refs/heads/feat DEFAULT_BRANCH=main FALLOW_AUDIT_BASE=dev
+assert_equals "$(audit_args)" "audit --format json " "audit: FALLOW_AUDIT_BASE wins over the default branch"
+run_audit INPUT_FORMAT=json PUSH_BEFORE_SHA="$SHA_A" GITHUB_REF=refs/heads/feat
+assert_equals "$(audit_args)" "audit --format json " "audit: an event with no default branch leaves the base to the command"
+assert_contains "$OUT" "::notice::base: auto found no default branch" "audit: an event with no default branch explains the base"
+run_analyze INPUT_COMMAND=health INPUT_BASE=auto INPUT_FORMAT=json PUSH_BEFORE_SHA="$SHA_A" GITHUB_REF=refs/heads/feat DEFAULT_BRANCH=main
+assert_equals "$(call_args 1)" "health --base $SHA_A --format json " "health: a push to another branch keeps the commit before the push"
+run_audit INPUT_FORMAT=json PUSH_BEFORE_SHA="$SHA_A" GITHUB_REF=refs/heads/main DEFAULT_BRANCH=main
+assert_equals "$(calls_made)" "1" "audit: a push writes no comment and no review"
+run_audit INPUT_FORMAT=json PUSH_BEFORE_SHA=0000000000000000000000000000000000000000 GITHUB_REF=refs/heads/main DEFAULT_BRANCH=main
+assert_equals "$(audit_args)" "audit --format json " "audit: a new default branch leaves the base to the command"
+assert_contains "$OUT" "finds a base itself" "audit: a new default branch explains the base"
+run_audit INPUT_FORMAT=json PR_BASE_SHA="$SHA_B" INPUT_ARGS="--base=dev"
+assert_equals "$(audit_args)" "audit --base=dev --format json " "audit: a base in args is not doubled"
+run_audit INPUT_FORMAT=json PR_BASE_SHA="$SHA_B" FALLOW_AUDIT_BASE=dev
+assert_equals "$(audit_args)" "audit --format json " "audit: FALLOW_AUDIT_BASE wins over the event"
+for bad in INPUT_ARGS=--brief INPUT_ARGS=--decisions INPUT_ARGS=--sarif-file=x INPUT_BASELINE=b.json INPUT_SAVE_BASELINE=b.json STUB_HELP_EXIT=2; do
+  run_audit "$bad"
+  assert_equals "$CODE" "1" "audit: $bad stops the step"
+  assert_equals "$(calls_made)" "0" "audit: $bad runs nothing"
+done
+assert_contains "$OUT" "The installed cargo-fallow 0.8.0 has no audit command" "audit: an old binary gives a clear error"
+run_analyze INPUT_COMMAND=audit INPUT_BASE=auto INPUT_WORKING_DIRECTORY="$SHALLOW" \
+  PR_BASE_SHA=89abcdef0123456789abcdef0123456789abcdef
+assert_equals "$CODE" "1" "audit: a missing base commit fails the step"
+assert_contains "$OUT" "fetch-depth: 0" "audit: a missing base commit names the checkout fix"
+# A commit that a force push removed: a complete clone gets its history too.
+git -C "$REMOTE" "${GIT_ID[@]}" commit -q --allow-empty -m two
+OLD_SHA="$(git -C "$REMOTE" rev-parse HEAD)"
+git -C "$REMOTE" reset -q --hard "$REMOTE_SHA"
+git -C "$REMOTE" config uploadpack.allowAnySHA1InWant true
+git clone -q "file://$REMOTE" "$WORK/complete-repo"
+run_audit INPUT_FORMAT=json INPUT_WORKING_DIRECTORY="$WORK/complete-repo" PUSH_BEFORE_SHA="$OLD_SHA" \
+  GITHUB_REF=refs/heads/main DEFAULT_BRANCH=main
+assert_equals "$(git -C "$WORK/complete-repo" merge-base "$OLD_SHA" HEAD)" "$REMOTE_SHA" "audit: the fetch of the base keeps the merge base"
+git clone -q --depth 1 "file://$REMOTE" "$WORK/depth-repo"
+run_analyze INPUT_COMMAND=audit INPUT_BASE=origin/main INPUT_WORKING_DIRECTORY="$WORK/depth-repo" \
+  STUB_JSON="$FIXTURES/error.json" STUB_EXIT=2
+assert_equals "$(output_of exit-code)" "2" "audit: an error in a shallow checkout is an execution error"
+assert_contains "$OUT" "::error::The checkout is shallow" "audit: an error in a shallow checkout names the checkout fix"
+assert_equals "$(output_of sarif)" "" "audit: an error has no SARIF log"
+run_audit INPUT_FORMAT=json STUB_SARIF=""
+assert_equals "$(output_of exit-code)" "1" "audit: a missing SARIF log does not change the verdict"
+assert_equals "$(output_of sarif)" "" "audit: a missing SARIF log gives an empty output"
+run_audit STUB_JSON="$FIXTURES/check-clean.json" STUB_EXIT=0
+assert_equals "$CODE" "1" "audit: a report of another kind stops the step"
+assert_contains "$OUT" "has no audit verdict" "audit: a report of another kind explains the failure"
+run_audit STUB_EXIT=0
+assert_equals "$CODE" "1" "audit: an enforced fail verdict with exit code 0 stops the step"
+jq '.gate_outcomes["audit-verdict"].enforced = false' "$FIXTURES/audit.json" > "$WORK/audit-report-only.json"
+run_audit STUB_JSON="$WORK/audit-report-only.json" STUB_EXIT=0 INPUT_REPORT_ONLY=true
+assert_equals "$CODE" "0" "audit: a fail verdict with report-only passes the step"
+# A pull request on the remote: its head commit and its merge commit.
+FIRST_SHA="$(git -C "$REMOTE" rev-parse HEAD)"
+git -C "$REMOTE" "${GIT_ID[@]}" commit -q --allow-empty -m head
+PR_HEAD="$(git -C "$REMOTE" rev-parse HEAD)"
+git -C "$REMOTE" reset -q --hard "$FIRST_SHA"
+git -C "$REMOTE" "${GIT_ID[@]}" commit -q --allow-empty -m newer
+NEWER_SHA="$(git -C "$REMOTE" rev-parse HEAD)"
+git -C "$REMOTE" "${GIT_ID[@]}" merge -q --no-ff -m merge "$PR_HEAD"
+PR_MERGE="$(git -C "$REMOTE" rev-parse HEAD)"
+git -C "$REMOTE" reset -q --hard "$NEWER_SHA"
+# Runs an audit of the pull request on commit $1 with fetch depth $2 (0: all).
+audit_checkout() {
+  local repo="$WORK/checkout-$RANDOM$RANDOM" commit="$1" depth=()
+  [ "$2" = 0 ] || depth=("--depth=$2")
+  shift 2
+  git init -q "$repo"
+  git -C "$repo" remote add origin "file://$REMOTE"
+  git -C "$repo" fetch -q ${depth[@]+"${depth[@]}"} origin "$commit"
+  git -C "$repo" checkout -q "$commit" 2> /dev/null
+  run_audit INPUT_FORMAT=json INPUT_WORKING_DIRECTORY="$repo" INPUT_BASE="$FIRST_SHA" GITHUB_EVENT_NAME=pull_request \
+    PR_BASE_SHA="$FIRST_SHA" PR_HEAD_SHA="$PR_HEAD" "$@"
+}
+for commit in "$PR_MERGE" "$PR_HEAD"; do
+  audit_checkout "$commit" 0
+  assert_equals "$CODE $(output_of exit-code)" "0 1" "audit: a checkout with the pull request head runs"
+done
+for event in pull_request pull_request_target; do
+  audit_checkout "$NEWER_SHA" 0 GITHUB_EVENT_NAME="$event"
+  assert_equals "$CODE $(calls_made)" "1 0" "audit: $event with a commit of the base branch stops the step"
+  assert_contains "$OUT" "does not have the head commit $PR_HEAD" "audit: $event with a commit of the base branch explains the failure"
+done
+audit_checkout "$PR_MERGE" 1 STUB_JSON="$FIXTURES/error.json" STUB_EXIT=2
+assert_equals "$(output_of exit-code)" "2" "audit: a merge commit with depth 1 keeps the error of the command"
+assert_contains "$OUT" "::error::The checkout is shallow" "audit: a merge commit with depth 1 names the checkout fix"
+audit_checkout "$NEWER_SHA" 2
+assert_equals "$CODE" "1" "audit: a shallow checkout with no pull request head does not pass"
+assert_contains "$OUT" "::error::The checkout is shallow" "audit: a shallow checkout with no pull request head names the checkout fix"
+
+# --- the review step of README.md ---------------------------------------------
+
+echo "README.md review step"
+awk '/- name: Post the review/ { step = 1 } step && /^```/ { exit } body { print substr($0, 11) } step && /run: \|/ { body = 1 }' \
+  "$ACTION_DIR/README.md" > "$WORK/review-step.sh"
+REVIEW_GH="$WORK/review-gh"
+mkdir -p "$REVIEW_GH"
+cat > "$REVIEW_GH/gh" << 'STUB'
+#!/usr/bin/env bash
+last=""
+for last in "$@"; do :; done
+case "$*" in
+  *"--paginate"*) jq -r "$last" "$GH_COMMENTS" ;;
+  *"-X POST"*) cp "$last" "$GH_POSTED"; exit "${GH_POST_EXIT:-0}" ;;
+esac
+STUB
+chmod +x "$REVIEW_GH/gh"
+printf '%s' '{"event":"COMMENT","body":"b","comments":[{"path":"a.rs","line":3,"side":"RIGHT","body":"one","fingerprint":"rust:1111"},{"path":"a.rs","line":9,"side":"RIGHT","body":"two","fingerprint":"rust:2222"}]}' > "$WORK/review-output.json"
+review_step() {
+  rm -f "$WORK/posted.json"
+  printf '%s' "$1" > "$WORK/review-comments.json"
+  OUT="$(env -i PATH="$REVIEW_GH:$BASE_PATH" RUNNER_TEMP="$WORK" GH_COMMENTS="$WORK/review-comments.json" GH_POSTED="$WORK/posted.json" \
+    GH_POST_EXIT="${2:-0}" PULL=repos/o/r/pulls/1 HEAD_SHA="$SHA_A" REVIEW="$WORK/review-output.json" \
+    bash --noprofile --norc -eo pipefail "$WORK/review-step.sh" 2>&1)"
+  CODE=$?
+}
+BOT_ONE='{"user":{"login":"github-actions[bot]"},"body":"rust:1111"}'
+USER_TWO='{"user":{"login":"someone"},"body":"rust:2222"}'
+review_step "[$BOT_ONE,$USER_TWO]"
+assert_equals "$(jq -c '[.commit_id, [.comments[].line]]' "$WORK/posted.json" | tr -d '\r')" "[\"$SHA_A\",[9]]" "README review: only a comment of the bot hides a finding, and the review names the head commit"
+review_step "[$BOT_ONE,{\"user\":{\"login\":\"github-actions[bot]\"},\"body\":\"rust:2222\"}]"
+assert_equals "$CODE $(test -e "$WORK/posted.json" && echo posted)" "0 " "README review: no new comment posts nothing"
+review_step "[]" 1
+assert_equals "$CODE" "0" "README review: a refused review does not fail the job"
+assert_contains "$OUT" "::warning::" "README review: a refused review gives a warning"
 
 # A second run gives each script a jq that writes CRLF, as jq on Windows does.
 CRLF_FAILED=0

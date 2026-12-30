@@ -10,7 +10,10 @@ set -euo pipefail
 #
 # Static commands run again for a requested SARIF log and human report.
 # `mutation` runs the tests of each mutant, so it runs once: the SARIF log comes
-# from action/jq/mutants-sarif.jq.
+# from action/jq/mutants-sarif.jq. The JSON run of `audit` also writes its SARIF log.
+#
+# On a pull request, `audit` also writes a comment and a review to files. The
+# action does not post them.
 #
 # Required env: ACTION_JQ_DIR
 # Optional env: INPUT_COMMAND (empty or combined for bare `cargo fallow`),
@@ -20,8 +23,8 @@ set -euo pipefail
 #   INPUT_TIME_BUDGET, INPUT_JOBS, INPUT_TIMEOUT, INPUT_CHANGED_SINCE,
 #   INPUT_AUTO_CHANGED_SINCE, INPUT_BASELINE, INPUT_SAVE_BASELINE,
 #   INPUT_SARIF_OUTPUT, INPUT_ANNOTATIONS, INPUT_UPLOAD_SARIF,
-#   PR_BASE_SHA, PUSH_BEFORE_SHA,
-#   GITHUB_WORKSPACE, GITHUB_OUTPUT, RUNNER_TEMP,
+#   PR_BASE_SHA, PUSH_BEFORE_SHA, FALLOW_AUDIT_BASE (audit reads it),
+#   PR_HEAD_SHA, DEFAULT_BRANCH, GITHUB_REF, GITHUB_EVENT_NAME, GITHUB_WORKSPACE, GITHUB_OUTPUT, RUNNER_TEMP,
 #   CARGO_FALLOW_BIN
 
 : "${INPUT_COMMAND:=}" "${INPUT_WORKING_DIRECTORY:=.}" "${INPUT_MANIFEST_PATH:=}" "${INPUT_FORMAT:=human}"
@@ -32,6 +35,7 @@ set -euo pipefail
 : "${INPUT_SARIF_OUTPUT:=always}" "${INPUT_ANNOTATIONS:=true}" "${INPUT_UPLOAD_SARIF:=false}"
 : "${INPUT_ARTIFACTS_DIR:=}" "${INPUT_PACKAGE:=}" "${INPUT_MAX_MUTANTS:=}"
 : "${INPUT_TIME_BUDGET:=}" "${INPUT_JOBS:=}" "${INPUT_TIMEOUT:=}" "${PR_BASE_SHA:=}" "${PUSH_BEFORE_SHA:=}"
+: "${FALLOW_AUDIT_BASE:=}" "${DEFAULT_BRANCH:=}" "${GITHUB_REF:=}" "${GITHUB_EVENT_NAME:=}" "${PR_HEAD_SHA:=}"
 : "${GITHUB_WORKSPACE:=$PWD}" "${GITHUB_OUTPUT:=/dev/stdout}"
 : "${RUNNER_TEMP:=${TMPDIR:-/tmp}}" "${CARGO_FALLOW_BIN:=cargo-fallow}"
 
@@ -42,7 +46,7 @@ fail() {
 
 validate_command() {
   case "$1" in
-    "" | combined | dead-code | duplication | architecture | health | mutation | api) return 0 ;;
+    "" | combined | dead-code | duplication | architecture | health | mutation | api | audit) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -97,7 +101,7 @@ path_prefix() {
 
 COMMAND="$INPUT_COMMAND"
 validate_command "$COMMAND" \
-  || fail "Invalid 'command' input: ${COMMAND}. Use combined (or empty), dead-code, duplication, architecture, health, mutation or api."
+  || fail "Invalid 'command' input: ${COMMAND}. Use combined (or empty), dead-code, duplication, architecture, health, mutation, api or audit."
 DISPLAY_COMMAND="${COMMAND:-combined}"
 case "$INPUT_FORMAT" in
   human | json | sarif) ;;
@@ -131,6 +135,21 @@ for arg in "${EXTRA[@]+"${EXTRA[@]}"}"; do
       ;;
   esac
 done
+if [ "$COMMAND" = "audit" ]; then
+  for arg in "${EXTRA[@]+"${EXTRA[@]}"}"; do
+    case "$arg" in
+      --brief | --decisions)
+        fail "The 'args' input cannot hold ${arg}: its output has no verdict for the gate. Run cargo fallow audit ${arg} in a step of its own."
+        ;;
+      --sarif-file | --sarif-file=*)
+        fail "The 'args' input cannot hold ${arg}: the action sets it for an audit. Use the sarif output."
+        ;;
+    esac
+  done
+  if [ -n "${INPUT_BASELINE}${INPUT_SAVE_BASELINE}" ]; then
+    fail "command: audit takes no baseline and no save-baseline input, because the base commit takes the place of a baseline."
+  fi
+fi
 
 ARGS=()
 if [ -n "$COMMAND" ] && [ "$COMMAND" != "combined" ]; then
@@ -161,7 +180,7 @@ fi
 # it. With no usable commit, the run has no base. Each message goes to stderr,
 # because the caller reads the commit from stdout.
 #
-# A command whose gate needs the base (combined, health, mutation) fails the step
+# A command whose gate needs the base (combined, health, mutation, audit) fails the step
 # when it cannot read the commit, because without a base the growth or
 # in-diff gate passes without a check. A run with no pull request base and no
 # push, or a push of a new branch, has no base to read: that stays a notice.
@@ -169,11 +188,18 @@ ZERO_SHA="0000000000000000000000000000000000000000"
 BASE_LEVEL=notice
 BASE_END="The run compares with no base."
 case "$DISPLAY_COMMAND" in
-  combined | health | mutation)
+  combined | health | mutation | audit)
     BASE_LEVEL=error
     BASE_END="The step fails, because ${DISPLAY_COMMAND} needs the base. To compare with a branch instead, set base to a ref, for example origin/main."
     ;;
 esac
+NO_BASE_END="The run compares with no base."
+if [ "$DISPLAY_COMMAND" = "audit" ]; then
+  NO_BASE_END="The audit then finds a base itself, for example origin/main."
+fi
+is_shallow() {
+  [ "$(git -C "$1" rev-parse --is-shallow-repository 2> /dev/null)" = "true" ]
+}
 has_commit() {
   git -C "$INPUT_WORKING_DIRECTORY" cat-file -e "${1}^{commit}" 2> /dev/null
 }
@@ -186,7 +212,12 @@ usable_commit() {
   if ! git -C "$INPUT_WORKING_DIRECTORY" rev-parse --git-dir > /dev/null 2>&1 || has_commit "$sha"; then
     return 0
   fi
-  GIT_TERMINAL_PROMPT=0 git -C "$INPUT_WORKING_DIRECTORY" fetch --no-tags --quiet --depth=1 \
+  # An audit needs the merge base, so a complete clone stays complete.
+  local depth=(--depth=1)
+  if [ "$DISPLAY_COMMAND" = "audit" ] && ! is_shallow "$INPUT_WORKING_DIRECTORY"; then
+    depth=()
+  fi
+  GIT_TERMINAL_PROMPT=0 git -C "$INPUT_WORKING_DIRECTORY" fetch --no-tags --quiet ${depth[@]+"${depth[@]}"} \
     origin -- "$sha" > /dev/null 2>&1 || true
   if has_commit "$sha"; then
     return 0
@@ -200,11 +231,23 @@ auto_base() {
     sha="$PUSH_BEFORE_SHA"
   fi
   if [ -z "$sha" ]; then
-    echo "::notice::base: auto found no pull request base and no push. The run compares with no base." >&2
+    echo "::notice::base: auto found no pull request base and no push. ${NO_BASE_END}" >&2
+    return 0
+  fi
+  # The commit before a push to a pull request branch already has the findings of
+  # the earlier pushes, so an audit against it can pass with those findings.
+  if [ "$DISPLAY_COMMAND" = "audit" ] && [ -z "$PR_BASE_SHA" ] \
+    && [ "$GITHUB_REF" != "refs/heads/${DEFAULT_BRANCH}" ]; then
+    if [ -n "$DEFAULT_BRANCH" ]; then
+      # The full name: git reads a tag or a branch `origin/main` before the short name.
+      printf 'refs/remotes/origin/%s' "$DEFAULT_BRANCH"
+    else
+      echo "::notice::base: auto found no default branch in the event. ${NO_BASE_END}" >&2
+    fi
     return 0
   fi
   if [ "$sha" = "$ZERO_SHA" ]; then
-    echo "::notice::base: auto found no commit before the push: the push made a new branch or tag. The run compares with no base." >&2
+    echo "::notice::base: auto found no commit before the push: the push made a new branch or tag. ${NO_BASE_END}" >&2
     return 0
   fi
   if usable_commit "$sha" "$BASE_LEVEL" "$BASE_END"; then
@@ -215,6 +258,17 @@ auto_base() {
 }
 
 BASE="$INPUT_BASE"
+# An audit with no base in the inputs, the arguments or the environment uses the
+# base of the event. The own choice of the command is the default branch, which
+# is wrong for a pull request on another branch and for a push to that branch.
+if [ "$DISPLAY_COMMAND" = "audit" ] && [ -z "${BASE}${INPUT_CHANGED_SINCE}${FALLOW_AUDIT_BASE}" ]; then
+  BASE=auto
+  for arg in "${EXTRA[@]+"${EXTRA[@]}"}"; do
+    case "$arg" in
+      --base | --base=* | --changed-since | --changed-since=*) BASE="" ;;
+    esac
+  done
+fi
 if [ "$BASE" = "auto" ]; then
   if [ -n "$INPUT_SAVE_BASELINE" ]; then
     echo "::notice::base: auto skipped because save-baseline captures the whole workspace." >&2
@@ -249,7 +303,7 @@ fi
 
 if [ -n "$BASE" ]; then
   case "$DISPLAY_COMMAND" in
-    combined | health | api)
+    combined | health | api | audit)
       if [ -n "$CHANGED_SINCE" ]; then
         if [ "$INPUT_BASE" != "auto" ] && [ "$BASE" != "$CHANGED_SINCE" ]; then
           fail "base (${BASE}) and changed-since (${CHANGED_SINCE}) cannot differ because --base is an alias of --changed-since."
@@ -259,7 +313,7 @@ if [ -n "$BASE" ]; then
       fi
       ;;
     mutation) ARGS+=(--in-diff "$BASE") ;;
-    *) echo "::warning::The 'base' input applies only to combined, health, api and mutation. The ${DISPLAY_COMMAND} run ignores it." ;;
+    *) echo "::warning::The 'base' input applies only to combined, health, api, audit and mutation. The ${DISPLAY_COMMAND} run ignores it." ;;
   esac
 elif [ "$DISPLAY_COMMAND" = "api" ] && [ -z "$CHANGED_SINCE" ]; then
   fail "command: api needs the base input, for example base: auto or base: origin/main. Use fetch-depth: 0 in actions/checkout."
@@ -290,19 +344,49 @@ OUT_DIR="$(cd "$OUT_DIR" && pwd -P)"
 RESULTS="${OUT_DIR}/cargo-fallow-results.json"
 SARIF="${OUT_DIR}/cargo-fallow-results.sarif"
 HUMAN="${OUT_DIR}/cargo-fallow-report.txt"
+PR_COMMENT="${OUT_DIR}/cargo-fallow-pr-comment.md"
+REVIEW="${OUT_DIR}/cargo-fallow-review.json"
 STDERR_LOG="${OUT_DIR}/cargo-fallow-stderr.log"
 
 cd "$INPUT_WORKING_DIRECTORY" || fail "The working-directory ${INPUT_WORKING_DIRECTORY} does not exist."
+
+if [ "$DISPLAY_COMMAND" = "audit" ] && ! "$CARGO_FALLOW_BIN" audit --help > /dev/null 2>&1; then
+  found="$("$CARGO_FALLOW_BIN" --version 2> /dev/null || true)"
+  fail "The installed ${found:-cargo-fallow} has no audit command. Set the version input to a release after 0.8.0, or use install: source."
+fi
+# The checkout can be another commit than the pull request: the base branch on
+# pull_request_target, or the `ref` input of actions/checkout. An audit then finds
+# no change and passes. The head commit and the merge commit both have the head
+# of the pull request in their history.
+MANIFEST_DIR="$(dirname "${INPUT_MANIFEST_PATH:-./Cargo.toml}")"
+SHALLOW_ERROR="The checkout is shallow, and an audit needs the history up to the base commit. Set fetch-depth: 0 in actions/checkout."
+HEAD_UNKNOWN=false
+if [ "$DISPLAY_COMMAND" = "audit" ] && [ -n "$PR_HEAD_SHA" ] \
+  && git -C "$MANIFEST_DIR" rev-parse --git-dir > /dev/null 2>&1 \
+  && ! git -C "$MANIFEST_DIR" merge-base --is-ancestor "$PR_HEAD_SHA" HEAD 2> /dev/null; then
+  if [ "$GITHUB_EVENT_NAME" != "pull_request_target" ] && is_shallow "$MANIFEST_DIR"; then
+    # The history can end before the head, so only the run can tell.
+    HEAD_UNKNOWN=true
+  else
+    fail "The checkout does not have the head commit ${PR_HEAD_SHA} of the pull request, so an audit has nothing to judge. Run command: audit on the pull_request event, with no ref in actions/checkout or with the head commit as ref."
+  fi
+fi
 
 if [ "${#ARGS[@]}" -gt 0 ]; then
   echo "Running: cargo fallow ${ARGS[*]} --format json"
 else
   echo "Running: cargo fallow --format json"
 fi
+JSON_ARGS=()
+if [ "$DISPLAY_COMMAND" = "audit" ]; then
+  # The folder can have the log of an earlier run.
+  rm -f "$SARIF"
+  JSON_ARGS=(--sarif-file "$(native_path "$SARIF")")
+fi
 # stdout goes to the report file and stderr goes through `tee`, so the log
 # shows the progress lines while the run is busy.
 set +e
-"$CARGO_FALLOW_BIN" ${ARGS[@]+"${ARGS[@]}"} --format json 2>&1 > "$RESULTS" | tee "$STDERR_LOG" >&2
+"$CARGO_FALLOW_BIN" ${ARGS[@]+"${ARGS[@]}"} --format json ${JSON_ARGS[@]+"${JSON_ARGS[@]}"} 2>&1 > "$RESULTS" | tee "$STDERR_LOG" >&2
 EXIT_CODE="${PIPESTATUS[0]}"
 set -e
 
@@ -317,6 +401,21 @@ if jq -e '.error == true' "$RESULTS" > /dev/null; then
   # An error document is an execution error, whatever the exit code says.
   if [ "$EXIT_CODE" -lt 2 ]; then
     EXIT_CODE=2
+  fi
+  if [ "$DISPLAY_COMMAND" = "audit" ] && is_shallow "$MANIFEST_DIR"; then
+    echo "::error::${SHALLOW_ERROR}"
+  fi
+fi
+
+# A report with no verdict, or a failed gate with exit code 0, must not pass the
+# job. A gate that is not enforced can fail with exit code 0.
+if [ "$DISPLAY_COMMAND" = "audit" ] && ! jq -e '.error == true' "$RESULTS" > /dev/null; then
+  jq -e '.kind == "audit" and (.verdict | IN("pass", "warn", "fail"))' "$RESULTS" > /dev/null \
+    || fail "cargo fallow audit exited with ${EXIT_CODE}, but its report has no audit verdict. ${RESULTS} holds the report."
+  [ "$HEAD_UNKNOWN" = "false" ] || fail "$SHALLOW_ERROR"
+  if [ "$EXIT_CODE" -eq 0 ] \
+    && jq -e '.verdict == "fail" and .gate_outcomes["audit-verdict"].enforced != false' "$RESULTS" > /dev/null; then
+    fail "cargo fallow audit exited with 0, but its verdict is fail. ${RESULTS} holds the report."
   fi
 fi
 
@@ -340,6 +439,12 @@ elif [ "$INPUT_SARIF_OUTPUT" = "when-needed" ] && [ "$DISPLAY_COMMAND" = "combin
 elif [ "$DISPLAY_COMMAND" = "mutation" ]; then
   jq -f "${ACTION_JQ_DIR}/mutants-sarif.jq" "$RESULTS" > "$SARIF"
   WROTE_SARIF=true
+elif [ "$DISPLAY_COMMAND" = "audit" ]; then
+  if [ -f "$SARIF" ] && jq -e '.runs' "$SARIF" > /dev/null 2>&1; then
+    WROTE_SARIF=true
+  else
+    echo "::warning::The audit wrote no SARIF log, so the action has none for annotations and upload."
+  fi
 else
   set +e
   "$CARGO_FALLOW_BIN" ${ARGS[@]+"${ARGS[@]}"} --format sarif --quiet > "$SARIF" 2>> "$STDERR_LOG"
@@ -374,6 +479,23 @@ case "$INPUT_FORMAT" in
     fi
     ;;
 esac
+
+# Write the form `$1` of an audit to the file `$2`, and its path to the output
+# `$3`. The form is an extra, so a failure gives a warning and an empty output.
+audit_form() {
+  local status=0
+  "$CARGO_FALLOW_BIN" ${ARGS[@]+"${ARGS[@]}"} --format "$1" --quiet > "$2" 2>> "$STDERR_LOG" || status=$?
+  if [ "$status" -le 1 ] && [ -s "$2" ]; then
+    output "$3" "$(native_path "$2")"
+  else
+    rm -f "$2"
+    echo "::warning::The ${1} run exited with ${status}, so the ${3} output is empty."
+  fi
+}
+if [ "$DISPLAY_COMMAND" = "audit" ] && [ -n "$PR_BASE_SHA" ] && ! jq -e '.error == true' "$RESULTS" > /dev/null; then
+  audit_form pr-comment-github "$PR_COMMENT" pr-comment
+  audit_form review-github "$REVIEW" review
+fi
 
 output exit-code "$EXIT_CODE"
 output results "$(native_path "$RESULTS")"
