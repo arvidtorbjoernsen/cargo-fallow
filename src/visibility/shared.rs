@@ -10,7 +10,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::live::Live;
 use super::{Finding, FindingKind, Surface};
-use crate::graph::{Graph, ItemId};
+use crate::graph::{CrateKind, Graph, ItemId};
 
 /// The file, the line and the column of the name of an item.
 pub(super) type Place<'a> = (&'a str, u32, u32);
@@ -28,41 +28,83 @@ pub(super) fn place(graph: &Graph, item: ItemId) -> Place<'_> {
 /// nothing reaches does not change that, but code that names it needs the attribute
 /// too.
 pub(super) fn correct_steps(graph: &Graph, live: &Live, findings: &mut [Finding]) {
-    let tested: FxHashSet<Key<'_>> = findings
-        .iter()
-        .filter(|finding| finding.test_only)
-        .map(|finding| key(graph, finding))
-        .collect();
-    if tested.is_empty() {
-        return;
-    }
-    let mut copies: FxHashMap<Place<'_>, Vec<ItemId>> = FxHashMap::default();
-    for (file, line, column, ..) in &tested {
-        copies.entry((*file, *line, *column)).or_default();
-    }
-    for item in 0..graph.items.len() {
-        if let Some(copies) = copies.get_mut(&place(graph, item)) {
-            copies.push(item);
-        }
-    }
+    let copies = Copies::of_tested(graph, findings);
     for finding in findings {
-        if !tested.contains(&key(graph, finding)) {
+        let Some(others) = copies.others(graph, finding) else {
             continue;
-        }
-        let name = &graph.items[finding.item].name;
-        let others = || {
-            copies[&place(graph, finding.item)]
-                .iter()
-                .filter(|&&copy| copy != finding.item && graph.items[copy].name == *name)
         };
         let own = !finding.test_only && live.production.contains(&finding.item);
-        if own || others().any(|copy| live.production.contains(copy)) {
+        if own || others.iter().any(|copy| live.production.contains(copy)) {
             finding.test_only = false;
             finding.named_outside_tests = false;
         } else {
             finding.test_only = true;
-            finding.named_outside_tests |= others().any(|copy| live.named.contains(copy));
+            finding.named_outside_tests |= named(graph, live, &others);
         }
+    }
+}
+
+/// Notes the uses of the copies in other crates that only `live` knows by name, for
+/// example a method call in an example. The call can mean another item, so the step
+/// gives both the attribute and the smaller keyword.
+pub(super) fn note_uses_by_name(graph: &Graph, live: &Live, findings: &mut [Finding]) {
+    let copies = Copies::of_tested(graph, findings);
+    for finding in findings.iter_mut().filter(|finding| finding.test_only) {
+        if let Some(others) = copies.others(graph, finding) {
+            finding.named_outside_tests |= named(graph, live, &others);
+        }
+    }
+}
+
+/// True when code outside `cfg(test)` names one of the copies. The target of a test or
+/// a bench is a test build, so its code needs no attribute.
+fn named(graph: &Graph, live: &Live, copies: &[ItemId]) -> bool {
+    copies.iter().any(|&copy| {
+        let kind = graph.crates[graph.items[copy].krate].kind;
+        !matches!(kind, CrateKind::Test | CrateKind::Bench) && live.named.contains(&copy)
+    })
+}
+
+/// The copies of each item with a finding that only tests need in one of its crates.
+struct Copies<'a> {
+    tested: FxHashSet<Key<'a>>,
+    items: FxHashMap<Place<'a>, Vec<ItemId>>,
+}
+
+impl<'a> Copies<'a> {
+    fn of_tested(graph: &'a Graph, findings: &[Finding]) -> Self {
+        let tested: FxHashSet<Key<'_>> = findings
+            .iter()
+            .filter(|finding| finding.test_only)
+            .map(|finding| key(graph, finding))
+            .collect();
+        let mut items: FxHashMap<Place<'_>, Vec<ItemId>> = tested
+            .iter()
+            .map(|&(file, line, column, ..)| ((file, line, column), Vec::new()))
+            .collect();
+        if !items.is_empty() {
+            for item in 0..graph.items.len() {
+                if let Some(copies) = items.get_mut(&place(graph, item)) {
+                    copies.push(item);
+                }
+            }
+        }
+        Self { tested, items }
+    }
+
+    /// The other copies of the item, or `None` when no finding on a copy is for an
+    /// item that only tests need.
+    fn others(&self, graph: &Graph, finding: &Finding) -> Option<Vec<ItemId>> {
+        if !self.tested.contains(&key(graph, finding)) {
+            return None;
+        }
+        let name = &graph.items[finding.item].name;
+        let copies = self.items.get(&place(graph, finding.item))?.iter().copied();
+        Some(
+            copies
+                .filter(|&copy| copy != finding.item && graph.items[copy].name == *name)
+                .collect(),
+        )
     }
 }
 

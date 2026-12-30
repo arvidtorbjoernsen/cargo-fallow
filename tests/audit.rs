@@ -624,6 +624,26 @@ fn a_finding_in_an_included_file_keeps_its_mark_when_its_modules_change() {
         &[("src/main.rs", &inline(include)), ("src/both.rs", &twin)],
         &[false, true],
     );
+    // The library and the binary have one name.
+    assert_shared_marks(
+        "two inline modules of a library go to one file of a library and a binary",
+        &[
+            ("src/lib.rs", &inline(&old).replace("fn main", "pub fn go")),
+            ("src/main.rs", "fn main() {}\n"),
+        ],
+        &[
+            (
+                "src/lib.rs",
+                "mod a { include!(\"both.rs\"); }\npub fn go() { a::outer(); }\n",
+            ),
+            (
+                "src/main.rs",
+                "mod b { include!(\"both.rs\"); }\nfn main() { b::outer(); }\n",
+            ),
+            ("src/both.rs", &twin),
+        ],
+        &[false, true],
+    );
 }
 
 /// The saved baseline has the id of the first target. The report has the id of the

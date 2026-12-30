@@ -258,11 +258,10 @@ impl ItemCopy {
 }
 
 fn owner(graph: &Graph, item: ItemId) -> Owner {
-    let krate = graph.items[item].krate;
+    let entry = &graph.items[item];
     Owner {
-        package: graph.crates[krate].package.clone(),
-        krate,
-        module: graph.items[item].module,
+        package: graph.crates[entry.krate].package.clone(),
+        module: entry.module,
         path_in_file: graph.path_in_file(item),
     }
 }

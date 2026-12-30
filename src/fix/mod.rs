@@ -831,13 +831,23 @@ fn check_all(
     flags: &[String],
     all_features: bool,
 ) -> Result<Vec<crate::workspace::Diagnostic>, String> {
-    let found = workspace::cargo_check(manifest, root, flags, all_features)?;
-    let mut all = rebased(found, &root.join("Cargo.toml"), root);
+    let mut all = check_workspace(manifest, root, flags, all_features)?;
     for consumer in consumers {
         let found = workspace::cargo_check(Some(consumer), root, flags, false)?;
         all.extend(rebased(found, consumer, root));
     }
     Ok(all)
+}
+
+/// Runs `cargo check` on the workspace. The messages have the paths of the edits.
+fn check_workspace(
+    manifest: Option<&Path>,
+    root: &Path,
+    flags: &[String],
+    all_features: bool,
+) -> Result<Vec<crate::workspace::Diagnostic>, String> {
+    let found = workspace::cargo_check(manifest, root, flags, all_features)?;
+    Ok(rebased(found, &root.join("Cargo.toml"), root))
 }
 
 /// The messages of a check with paths relative to the workspace root and without
@@ -927,10 +937,10 @@ fn baseline(
         warnings.extend(consumer_warnings.iter().cloned());
         (all, warnings, kept.clone())
     };
-    if let Ok(warnings) = workspace::cargo_check(manifest, root, flags, true) {
+    if let Ok(warnings) = check_workspace(manifest, root, flags, true) {
         return Ok(with_consumers(true, warnings));
     }
-    workspace::cargo_check(manifest, root, flags, false)
+    check_workspace(manifest, root, flags, false)
         .map(|warnings| with_consumers(false, warnings))
         .map_err(|message| {
             failed(&format!(

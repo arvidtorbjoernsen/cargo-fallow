@@ -276,8 +276,7 @@ fn analyze_with_context(graph: &Graph, options: &Options) -> (Analysis, Credits,
     let (mut typed, _) = decide(graph, &surface, &credits, options, |credit| {
         credit.class != Class::Untyped || matches!(credit.origin, Origin::Doc | Origin::DocLink)
     });
-    // A method call by name in another crate can need the copy of that crate.
-    shared::correct_steps(graph, &live, &mut typed);
+    shared::note_uses_by_name(graph, &live, &mut typed);
     let known: FxHashSet<(ItemId, FindingKind)> = findings
         .iter()
         .map(|finding| (finding.item, finding.kind))
@@ -611,7 +610,8 @@ struct Surface {
     /// enums whose variants it re-exports.
     /// rustc rejects the `use` when the item becomes less visible.
     use_targets: FxHashSet<ItemId>,
-    /// The items that a `pub use` re-exports by name.
+    /// The items that a `pub use` re-exports by name, and the enums whose variants it
+    /// re-exports.
     pub_use_targets: FxHashSet<ItemId>,
     excluded: FxHashSet<usize>,
     /// The library crates whose exported items are an external API: the
@@ -647,6 +647,7 @@ fn use_targets(graph: &Graph, resolver: &Resolver<'_>) -> (FxHashSet<ItemId>, Fx
             targets.extend(entry.parent.filter(|_| entry.kind == ItemKind::Variant));
             targets.insert(item);
             if import.vis == Vis::Public {
+                public.extend(entry.parent.filter(|_| entry.kind == ItemKind::Variant));
                 public.insert(item);
             }
         }
