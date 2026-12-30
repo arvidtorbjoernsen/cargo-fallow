@@ -88,7 +88,7 @@ pub fn named(kept: &mut Vec<Edit>, errors: &[&str], members: &[Member]) -> Vec<E
     let mut left = Vec::new();
     for line in errors {
         let crates = named_crates(line);
-        let package = super::error_place(line).and_then(|(file, _)| package_of(&file, members));
+        let package = super::error_place(line).and_then(|(file, _)| package_of(file, members));
         take(kept, &mut left, super::COMPILER_ERROR, line, |edit| {
             edit.code_name
                 .as_deref()
@@ -111,7 +111,7 @@ pub fn by_package(
     let mut left = Vec::new();
     for line in errors {
         if let Some(package) =
-            super::error_place(line).and_then(|(file, _)| package_of(&file, members))
+            super::error_place(line).and_then(|(file, _)| package_of(file, members))
         {
             take(kept, &mut left, super::COMPILER_ERROR, line, |edit| {
                 edit.package.as_deref() == Some(package)

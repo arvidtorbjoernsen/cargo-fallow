@@ -1222,51 +1222,6 @@ fn a_shared_item_gets_the_step_that_is_correct_in_each_crate() {
     assert_eq!(rows[0]["actions"][0]["auto_fixable"], true, "{report:#}");
 }
 
-/// The rules do not judge a `pub` item of an example, so only its copy in the library
-/// has a finding. The step must also be correct for the example.
-#[test]
-fn a_public_item_that_an_example_includes_gets_a_step_that_is_correct_there() {
-    let named = "code outside `cfg(test)` names it";
-    let cases = [
-        (
-            "fn main() { util::helper() }\n",
-            Some((false, "pub(crate)")),
-        ),
-        (
-            "pub fn unused() { util::helper() }\nfn main() {}\n",
-            Some((true, named)),
-        ),
-        (
-            "fn main() {}\n",
-            Some((true, "Only test code uses the item")),
-        ),
-        ("pub use util::helper;\nfn main() { helper() }\n", None),
-    ];
-    for (example, expected) in cases {
-        let example = format!("#[path = \"../src/util.rs\"]\nmod util;\n{example}");
-        let dir = workspace(&[
-            (
-                "mid/src/lib.rs",
-                "pub mod util;\n#[cfg(test)]\nmod t { #[test] fn u() { crate::util::helper() } }\n",
-            ),
-            ("mid/src/util.rs", "pub fn helper() {}\n"),
-            ("mid/examples/e.rs", &example),
-        ]);
-        let report = report(&dir, &[]);
-        let row = vis_section(&report)["findings"]
-            .as_array()
-            .expect("findings")
-            .iter()
-            .find(|row| row["item"] == "util::helper");
-        assert_eq!(row.is_some(), expected.is_some(), "{example}: {report:#}");
-        if let (Some(row), Some((test_only, step))) = (row, expected) {
-            assert_eq!(row["test_only"], test_only, "{example}: {report:#}");
-            let text = row["actions"][0]["description"].as_str().expect("a step");
-            assert!(text.contains(step), "{example}: {text}");
-        }
-    }
-}
-
 /// The same holds for a `#[macro_export]` macro, also in a binary.
 #[test]
 fn a_restricted_item_that_an_exported_macro_names_keeps_its_visibility() {

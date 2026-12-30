@@ -270,13 +270,12 @@ fn analyze_with_context(graph: &Graph, options: &Options) -> (Analysis, Credits,
     // that the re-export means.
     let credits = Resolver::wide(graph).credits();
     let surface = Surface::new(graph, &Resolver::new(graph), options);
-    let (findings, live) = decide(graph, &surface, &credits, options, |_| true);
+    let findings = decide(graph, &surface, &credits, options, |_| true);
     // A doc block credit and a doc link credit stay: a type-aware check of
     // the crate cannot see the doc tests and the doc links either.
-    let (mut typed, _) = decide(graph, &surface, &credits, options, |credit| {
+    let typed = decide(graph, &surface, &credits, options, |credit| {
         credit.class != Class::Untyped || matches!(credit.origin, Origin::Doc | Origin::DocLink)
     });
-    shared::note_uses_by_name(graph, &live, &mut typed);
     let known: FxHashSet<(ItemId, FindingKind)> = findings
         .iter()
         .map(|finding| (finding.item, finding.kind))
@@ -590,7 +589,6 @@ pub fn refine(graph: &Graph, options: &Options, analysis: &mut Analysis) {
         keep_field_groups(graph, &surface, &mut analysis.findings);
     }
     keep_shared_files(graph, &mut analysis.findings);
-    shared::keep_reexported(graph, &surface, &mut analysis.findings);
     analysis.findings.sort();
 }
 
@@ -610,9 +608,6 @@ struct Surface {
     /// enums whose variants it re-exports.
     /// rustc rejects the `use` when the item becomes less visible.
     use_targets: FxHashSet<ItemId>,
-    /// The items that a `pub use` re-exports by name, and the enums whose variants it
-    /// re-exports.
-    pub_use_targets: FxHashSet<ItemId>,
     excluded: FxHashSet<usize>,
     /// The library crates whose exported items are an external API: the
     /// excluded crates and the libraries that a registry can publish.
@@ -630,10 +625,9 @@ struct Surface {
     dead_allowed: Vec<bool>,
 }
 
-/// The items of [`Surface::use_targets`] and of [`Surface::pub_use_targets`].
-fn use_targets(graph: &Graph, resolver: &Resolver<'_>) -> (FxHashSet<ItemId>, FxHashSet<ItemId>) {
+/// The items of [`Surface::use_targets`].
+fn use_targets(graph: &Graph, resolver: &Resolver<'_>) -> FxHashSet<ItemId> {
     let mut targets = FxHashSet::default();
-    let mut public = FxHashSet::default();
     for (index, import) in graph.imports.iter().enumerate() {
         if import.vis == Vis::Private {
             continue;
@@ -646,13 +640,9 @@ fn use_targets(graph: &Graph, resolver: &Resolver<'_>) -> (FxHashSet<ItemId>, Fx
             let entry = &graph.items[item];
             targets.extend(entry.parent.filter(|_| entry.kind == ItemKind::Variant));
             targets.insert(item);
-            if import.vis == Vis::Public {
-                public.extend(entry.parent.filter(|_| entry.kind == ItemKind::Variant));
-                public.insert(item);
-            }
         }
     }
-    (targets, public)
+    targets
 }
 
 impl Surface {
@@ -686,7 +676,6 @@ impl Surface {
             reexport_targets: FxHashMap::default(),
             modules_with_reexports: FxHashSet::default(),
             use_targets: FxHashSet::default(),
-            pub_use_targets: FxHashSet::default(),
             excluded,
             api,
             types: FxHashMap::default(),
@@ -726,7 +715,7 @@ impl Surface {
                 break;
             }
         }
-        (surface.use_targets, surface.pub_use_targets) = use_targets(graph, resolver);
+        surface.use_targets = use_targets(graph, resolver);
         surface.exported = (0..graph.items.len())
             .map(|item| surface.compute_exported(graph, item))
             .collect();
@@ -926,7 +915,7 @@ fn decide(
     credits: &Credits,
     options: &Options,
     keep: impl Fn(&Credit) -> bool,
-) -> (Vec<Finding>, Live) {
+) -> Vec<Finding> {
     let sites: Vec<&Site> = credits
         .sites
         .iter()
@@ -975,7 +964,7 @@ fn decide(
             })
             .collect();
         if kept.is_empty() {
-            return (findings, live);
+            return findings;
         }
         held.extend(kept);
     }
@@ -1222,8 +1211,6 @@ fn judge(
         keep_field_groups(graph, surface, &mut findings);
     }
     keep_shared_files(graph, &mut findings);
-    shared::keep_reexported(graph, surface, &mut findings);
-    shared::correct_steps(graph, facts.live, &mut findings);
     findings.sort();
     findings
 }
@@ -1781,8 +1768,12 @@ fn wait_for_reexports(graph: &Graph, surface: &Surface, findings: &mut Vec<Findi
 /// item. A public finding needs a public finding in each library that holds
 /// it, and the weaker kind wins.
 fn keep_shared_files(graph: &Graph, findings: &mut Vec<Finding>) {
-    let place = |item: ItemId| shared::place(graph, item);
-    let mut instances: FxHashMap<shared::Place<'_>, Vec<ItemId>> = FxHashMap::default();
+    type Place<'a> = (&'a str, u32, u32);
+    let place = |item: ItemId| -> Place<'_> {
+        let entry = &graph.items[item];
+        (graph.item_file(entry), entry.line, entry.column)
+    };
+    let mut instances: FxHashMap<Place<'_>, Vec<ItemId>> = FxHashMap::default();
     for (id, entry) in graph.items.iter().enumerate() {
         if entry.kind != ItemKind::Impl {
             instances.entry(place(id)).or_default().push(id);
