@@ -139,6 +139,11 @@ pub struct Finding {
     /// The owner of an item whose identity has no path.
     #[serde(skip)]
     pub owner: Option<Owner>,
+    /// The same finding in each other crate that holds the file. The report shows
+    /// only this finding, but each copy has the id that a saved baseline or the
+    /// base commit of `audit` can have.
+    #[serde(skip)]
+    pub copies: Vec<Self>,
 }
 
 /// The place of an item that its identity does not give.
@@ -146,6 +151,9 @@ pub struct Finding {
 pub struct Owner {
     /// The package. Two packages can have libraries with one name.
     pub package: String,
+    /// The index of the crate in the module graph of the run. A library and a
+    /// binary of one package can have one name.
+    pub krate: usize,
     /// The item path from the module of its file.
     pub path_in_file: String,
 }
@@ -210,16 +218,37 @@ impl Finding {
             impact: draft.impact,
             owner: None,
             identity: draft.identity.iter().map(|&part| part.to_owned()).collect(),
+            copies: Vec::new(),
         }
     }
 
-    /// The finding of an item in this package.
+    /// The finding with its copies in the other crates that hold the file.
     #[must_use]
-    pub fn with_owner(mut self, package: &str, path_in_file: &str) -> Self {
-        self.owner = Some(Owner {
-            package: package.to_owned(),
-            path_in_file: path_in_file.to_owned(),
-        });
+    pub fn with_copies(mut self, copies: Vec<Self>) -> Self {
+        self.copies = copies;
+        self
+    }
+
+    /// The finding in each crate that holds the file, the reported one first.
+    pub fn in_each_crate(&self) -> impl Iterator<Item = &Self> {
+        std::iter::once(self).chain(&self.copies)
+    }
+
+    /// True when one crate holds the items of both findings.
+    pub fn shares_a_crate(&self, other: &Self) -> bool {
+        fn crates(finding: &Finding) -> impl Iterator<Item = usize> {
+            let owners = finding
+                .in_each_crate()
+                .filter_map(|copy| copy.owner.as_ref());
+            owners.map(|owner| owner.krate)
+        }
+        crates(self).any(|krate| crates(other).any(|one| one == krate))
+    }
+
+    /// The finding of an item with this owner.
+    #[must_use]
+    pub fn with_owner(mut self, owner: Owner) -> Self {
+        self.owner = Some(owner);
         self
     }
 
