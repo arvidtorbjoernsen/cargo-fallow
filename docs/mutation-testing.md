@@ -138,6 +138,9 @@ See [Cache and journal](#cache-and-journal).
 Two more gates are in the report only when you set their flags. They have the same
 fields and the same `status` values. `--no-findings-gate` keeps them enforced, and
 `--report-only` does not. The `human` format lists the mutants that fail them.
+The `sarif`, `markdown` and `github-summary` formats name only the failed gate.
+The `compact`, `codeclimate` and `github-annotations` formats show only survivors,
+so read the exit code.
 
 | Gate | Flag | What it counts |
 | --- | --- | --- |
