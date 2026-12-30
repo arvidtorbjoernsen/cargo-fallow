@@ -354,11 +354,11 @@ fn detail(raw: &Value) -> Result<Detail, CliError> {
 
 fn join_mutation(raw: &Value, target: &mut Gates) -> Result<String, CliError> {
     let detail = detail(raw)?;
-    let name = RustGateName::SurvivingMutants;
-    let gate = gates(raw)?
-        .remove(&name)
-        .ok_or_else(|| invalid("Missing mutation gate"))?;
-    target.insert(name, gate);
+    let gates = gates(raw)?;
+    if !gates.contains_key(&RustGateName::SurvivingMutants) {
+        return Err(invalid("Missing mutation gate"));
+    }
+    target.extend(gates);
     Ok(github::mutants_line(&detail).unwrap_or_else(|| {
         format!(
             "Mutation score unavailable. {} killed, {} survived, {} pending.",
