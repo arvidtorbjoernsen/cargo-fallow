@@ -1222,6 +1222,32 @@ fn a_shared_item_gets_the_step_that_is_correct_in_each_crate() {
     assert_eq!(rows[0]["actions"][0]["auto_fixable"], true, "{report:#}");
 }
 
+/// The rules do not judge a `pub` item of an example, so the copy that `main` calls
+/// has no finding. `#[cfg(test)]` on the item breaks the example.
+#[test]
+fn a_public_item_that_an_example_includes_does_not_get_the_test_only_step() {
+    let dir = workspace(&[
+        (
+            "mid/src/lib.rs",
+            "pub mod util;\n#[cfg(test)]\nmod t { #[test] fn u() { crate::util::helper() } }\n",
+        ),
+        ("mid/src/util.rs", "pub fn helper() {}\n"),
+        (
+            "mid/examples/e.rs",
+            "#[path = \"../src/util.rs\"]\nmod util;\nfn main() { util::helper() }\n",
+        ),
+    ]);
+    let report = report(&dir, &[]);
+    let row = vis_section(&report)["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .find(|row| row["item"] == "util::helper")
+        .expect("the finding");
+    assert_eq!(row["kind"], "unnecessary-public", "{report:#}");
+    assert_eq!(row["test_only"], false, "{report:#}");
+}
+
 /// The same holds for a `#[macro_export]` macro, also in a binary.
 #[test]
 fn a_restricted_item_that_an_exported_macro_names_keeps_its_visibility() {

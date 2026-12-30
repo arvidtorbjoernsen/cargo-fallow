@@ -6,6 +6,8 @@
 //! `check` here, `finding_id` and `analysis` there. `column` here is a
 //! one-based character, and `col` there is a zero-based byte offset.
 
+use std::collections::BTreeSet;
+
 pub use fallow_report_protocol::{Action, Severity, fnv1a64_parts_hex as fingerprint};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -154,6 +156,9 @@ pub struct Owner {
     /// The index of the crate in the module graph of the run. A library and a
     /// binary of one package can have one name.
     pub krate: usize,
+    /// The index of the module of the file in the module graph of the run. Two
+    /// modules of one crate can include one file.
+    pub module: usize,
     /// The item path from the module of its file.
     pub path_in_file: String,
 }
@@ -234,15 +239,26 @@ impl Finding {
         std::iter::once(self).chain(&self.copies)
     }
 
+    fn owners(&self) -> impl Iterator<Item = &Owner> {
+        self.in_each_crate().filter_map(|copy| copy.owner.as_ref())
+    }
+
     /// True when one crate holds the items of both findings.
     pub fn shares_a_crate(&self, other: &Self) -> bool {
-        fn crates(finding: &Finding) -> impl Iterator<Item = usize> {
-            let owners = finding
-                .in_each_crate()
-                .filter_map(|copy| copy.owner.as_ref());
-            owners.map(|owner| owner.krate)
-        }
-        crates(self).any(|krate| crates(other).any(|one| one == krate))
+        self.owners()
+            .any(|owner| other.owners().any(|one| one.krate == owner.krate))
+    }
+
+    /// True when one module of a crate holds the items of both findings.
+    pub fn shares_a_module(&self, other: &Self) -> bool {
+        self.owners()
+            .any(|owner| other.owners().any(|one| one.module == owner.module))
+    }
+
+    /// True when two modules of one crate include the file of the finding.
+    pub fn repeats_in_a_crate(&self) -> bool {
+        let mut crates = BTreeSet::new();
+        self.owners().any(|owner| !crates.insert(owner.krate))
     }
 
     /// The finding of an item with this owner.

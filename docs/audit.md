@@ -44,7 +44,8 @@ These cases have their own rules:
   target, and one match is sufficient. So a visibility finding stays inherited when
   a target is added, removed or renamed. When targets get their own copies of the
   file, one finding of the base commit makes the finding in each copy inherited.
-  But it makes only one finding of each target inherited.
+  But it makes only one finding of each target inherited. When two modules of one
+  target include one file, it makes only one finding of each module inherited.
 - **Dependency**: the table and the key in `Cargo.toml` name the entry, the same
   as in a [baseline](adoption.md). An unused entry stays inherited when it gets
   another version, path or source. An entry with a new key is introduced.

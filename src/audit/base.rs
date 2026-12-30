@@ -576,7 +576,8 @@ fn renamed_packages(head: &Head<'_>, root: &Path) -> BTreeMap<String, String> {
 /// for the finding, because the crate of its id can be new. When each crate gets its
 /// own file, the copies of one base finding pair with two findings. When one file
 /// replaces two files, two base findings pair with one finding. But two findings in
-/// one crate are two items, so they never pair with the same finding.
+/// one crate are two items, so they never pair with the same finding. When two modules
+/// of one crate include one file, two findings in one module are two items.
 fn paired(head: &Head<'_>, root: &Path, base: &[Finding], now: &[Finding]) -> Vec<bool> {
     type Test = fn(&Traits<'_>, &Traits<'_>) -> bool;
     const TESTS: [Test; 6] = [
@@ -630,9 +631,16 @@ fn paired(head: &Head<'_>, root: &Path, base: &[Finding], now: &[Finding]) -> Ve
     // For each base finding the findings that it pairs with, and the other way round.
     let mut news: Vec<Vec<usize>> = vec![Vec::new(); old_findings.len()];
     let mut olds: Vec<Vec<usize>> = vec![Vec::new(); new_findings.len()];
-    let fits = |findings: &[Finding], pairs: &[usize], one: usize| {
+    let fits = |partner: &Finding, findings: &[Finding], pairs: &[usize], one: usize| {
         let mut others = pairs.iter().filter(|&&other| other != one);
-        others.all(|&other| !findings[other].shares_a_crate(&findings[one]))
+        others.all(|&other| {
+            let (other, one) = (&findings[other], &findings[one]);
+            if partner.repeats_in_a_crate() {
+                !other.shares_a_module(one)
+            } else {
+                !other.shares_a_crate(one)
+            }
+        })
     };
     let mut used = vec![false; now.len()];
     for test in TESTS {
@@ -644,8 +652,8 @@ fn paired(head: &Head<'_>, root: &Path, base: &[Finding], now: &[Finding]) -> Ve
                 .filter(|((to, new), used)| {
                     !**used
                         && test(old, new)
-                        && fits(new_findings, &news[*from], *to)
-                        && fits(old_findings, &olds[*to], *from)
+                        && fits(&old_findings[*from], new_findings, &news[*from], *to)
+                        && fits(&new_findings[*to], old_findings, &olds[*to], *from)
                 })
                 .min_by_key(|((_, new), _)| {
                     let elsewhere = old.path != new.path;

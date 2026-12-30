@@ -1211,6 +1211,7 @@ fn judge(
         keep_field_groups(graph, surface, &mut findings);
     }
     keep_shared_files(graph, &mut findings);
+    shared::correct_steps(graph, facts.live, &mut findings);
     findings.sort();
     findings
 }
@@ -1768,12 +1769,8 @@ fn wait_for_reexports(graph: &Graph, surface: &Surface, findings: &mut Vec<Findi
 /// item. A public finding needs a public finding in each library that holds
 /// it, and the weaker kind wins.
 fn keep_shared_files(graph: &Graph, findings: &mut Vec<Finding>) {
-    type Place<'a> = (&'a str, u32, u32);
-    let place = |item: ItemId| -> Place<'_> {
-        let entry = &graph.items[item];
-        (graph.item_file(entry), entry.line, entry.column)
-    };
-    let mut instances: FxHashMap<Place<'_>, Vec<ItemId>> = FxHashMap::default();
+    let place = |item: ItemId| shared::place(graph, item);
+    let mut instances: FxHashMap<shared::Place<'_>, Vec<ItemId>> = FxHashMap::default();
     for (id, entry) in graph.items.iter().enumerate() {
         if entry.kind != ItemKind::Impl {
             instances.entry(place(id)).or_default().push(id);

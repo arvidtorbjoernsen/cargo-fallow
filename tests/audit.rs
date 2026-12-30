@@ -472,6 +472,35 @@ fn write_engine(root: &Path, files: Files<'_>) {
     }
 }
 
+/// Commits the shared files with the files `before`, applies `changes` and compares
+/// the `introduced` marks of the findings.
+fn assert_shared_marks(case: &str, before: Files<'_>, changes: Files<'_>, expected: &[bool]) {
+    let old = format!("{INNER}{OUTER}");
+    let dir = repo();
+    let root = dir.path();
+    git(root, &["checkout", "-q", "main"]);
+    write_engine(
+        root,
+        &[
+            ("tests/b.rs", SHARED_TEST),
+            ("tests/c.rs", SHARED_TEST),
+            ("tests/common/mod.rs", &old),
+            ("src/lib.rs", SHARED_LIB),
+            ("src/main.rs", SHARED_MAIN),
+            ("src/util.rs", &old),
+        ],
+    );
+    write_engine(root, before);
+    commit(root);
+    git(root, &["checkout", "-q", "-B", "feature"]);
+    write_engine(root, changes);
+    let (report, code) = json(root, &["--base", "main"]);
+    let found = marks(&report, "unnecessary-restricted-visibility");
+    let introduced: Vec<bool> = found.iter().map(|found| found.1 == true).collect();
+    assert_eq!(introduced, expected, "{case}: {report:#}");
+    assert_eq!(code, Some(i32::from(expected.contains(&true))), "{case}");
+}
+
 /// A finding in a file that targets share has the id of one of the targets. The
 /// mark must not depend on that target (fallow-rs/cargo-fallow#476).
 #[test]
@@ -549,30 +578,43 @@ fn a_finding_in_a_shared_file_keeps_its_mark_when_its_targets_change() {
         ),
     ];
     for (case, before, changes, expected) in cases {
-        let dir = repo();
-        let root = dir.path();
-        git(root, &["checkout", "-q", "main"]);
-        write_engine(
-            root,
-            &[
-                ("tests/b.rs", SHARED_TEST),
-                ("tests/c.rs", SHARED_TEST),
-                ("tests/common/mod.rs", &old),
-                ("src/lib.rs", SHARED_LIB),
-                ("src/main.rs", SHARED_MAIN),
-                ("src/util.rs", &old),
-            ],
-        );
-        write_engine(root, before);
-        commit(root);
-        git(root, &["checkout", "-q", "-B", "feature"]);
-        write_engine(root, changes);
-        let (report, code) = json(root, &["--base", "main"]);
-        let found = marks(&report, "unnecessary-restricted-visibility");
-        let introduced: Vec<bool> = found.iter().map(|found| found.1 == true).collect();
-        assert_eq!(introduced, expected, "{case}: {report:#}");
-        assert_eq!(code, Some(i32::from(expected.contains(&true))), "{case}");
+        assert_shared_marks(case, before, changes, expected);
     }
+}
+
+/// Two modules of one target can include one file, so one base finding stands for an
+/// item in each module.
+#[test]
+fn a_finding_in_an_included_file_keeps_its_mark_when_its_modules_change() {
+    let old = format!("{INNER}{OUTER}");
+    let edited = old.replace("inner() {}", "inner() { }");
+    let twin = format!("{INNER}{NOT_UNIX}() {{}}\n{OUTER}");
+    let include = "include!(\"both.rs\");\n";
+    let included: Files<'_> = &[
+        (
+            "src/main.rs",
+            "mod a;\nmod b;\nfn main() { a::outer(); b::outer(); }\n",
+        ),
+        ("src/a.rs", include),
+        ("src/b.rs", include),
+        ("src/both.rs", &old),
+    ];
+    assert_shared_marks(
+        "one of the modules gets its own file",
+        included,
+        &[
+            ("src/b.rs", "include!(\"own.rs\");\n"),
+            ("src/own.rs", &edited),
+            ("src/both.rs", &edited),
+        ],
+        &[false, false],
+    );
+    assert_shared_marks(
+        "a new item has the name of the old one",
+        included,
+        &[("src/both.rs", &twin)],
+        &[false, true],
+    );
 }
 
 /// The saved baseline has the id of the first target. The report has the id of the

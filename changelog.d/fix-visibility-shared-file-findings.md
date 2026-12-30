@@ -6,3 +6,5 @@
   keyword. A saved baseline still matches: the id of each target hides the finding.
   `cargo fallow audit` keeps the finding `inherited` when a target is added, removed
   or renamed.
+- `cargo fallow dead-code` does not give the step `#[cfg(test)]` for a `pub` item in a
+  file that an example or another target also holds and uses outside tests.

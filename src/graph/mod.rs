@@ -1853,16 +1853,23 @@ impl Graph {
         parts.join("::")
     }
 
-    /// The item path from the module of its file, without the modules above.
-    pub fn path_in_file(&self, item: ItemId) -> String {
+    /// The module of the file of an item.
+    pub fn file_module(&self, item: ItemId) -> ModuleId {
         let entry = &self.items[item];
-        let mut module = &self.modules[entry.module];
+        let mut module = entry.module;
         // An inline module has its `mod` item in the same file.
-        while let (Some(declared), Some(parent)) = (module.item, module.parent)
+        while let (Some(declared), Some(parent)) =
+            (self.modules[module].item, self.modules[module].parent)
             && self.items[declared].file == entry.file
         {
-            module = &self.modules[parent];
+            module = parent;
         }
+        module
+    }
+
+    /// The item path from the module of its file, without the modules above.
+    pub fn path_in_file(&self, item: ItemId) -> String {
+        let module = &self.modules[self.file_module(item)];
         let path = self.item_path(item);
         let parts: Vec<&str> = path.split("::").skip(module.path.len()).collect();
         parts.join("::")

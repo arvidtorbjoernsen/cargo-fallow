@@ -6,10 +6,46 @@
 
 use std::collections::hash_map::Entry;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::live::Live;
 use super::{Finding, FindingKind};
 use crate::graph::{Graph, ItemId};
+
+/// The file, the line and the column of the name of an item.
+pub(super) type Place<'a> = (&'a str, u32, u32);
+
+pub(super) fn place(graph: &Graph, item: ItemId) -> Place<'_> {
+    let entry = &graph.items[item];
+    (graph.item_file(entry), entry.line, entry.column)
+}
+
+/// Removes the step `#[cfg(test)]` from an item when a build without tests needs a
+/// copy of it. The copy can have no finding: the public rules do not judge a `pub`
+/// item of an example.
+pub(super) fn correct_steps(graph: &Graph, live: &Live, findings: &mut [Finding]) {
+    let places: FxHashSet<Place<'_>> = findings
+        .iter()
+        .filter(|finding| finding.test_only)
+        .map(|finding| place(graph, finding.item))
+        .collect();
+    if places.is_empty() {
+        return;
+    }
+    let needed: FxHashSet<(Place<'_>, &str)> = live
+        .production
+        .iter()
+        .map(|&item| (place(graph, item), graph.items[item].name.as_str()))
+        .filter(|(place, _)| places.contains(place))
+        .collect();
+    for finding in findings {
+        let name = graph.items[finding.item].name.as_str();
+        if finding.test_only && needed.contains(&(place(graph, finding.item), name)) {
+            finding.test_only = false;
+            finding.named_outside_tests = false;
+        }
+    }
+}
 
 /// What the findings on the copies of one item have in common: the file, the
 /// line, the column, the name and the kind. An `automod::dir!` call gives each of

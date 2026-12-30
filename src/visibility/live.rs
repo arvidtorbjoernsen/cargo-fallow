@@ -12,7 +12,7 @@ use crate::graph::{CrateKind, Graph, ImportScope, ItemId, ModuleId};
 /// The items that a walk from the roots reaches.
 pub(super) struct Live {
     /// The items that a production root reaches.
-    production: FxHashSet<ItemId>,
+    pub(super) production: FxHashSet<ItemId>,
     /// The items that any root reaches.
     pub(super) any: FxHashSet<ItemId>,
     /// The items that code outside `cfg(test)` names, also when only a test
