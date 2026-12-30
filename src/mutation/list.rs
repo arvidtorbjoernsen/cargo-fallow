@@ -215,7 +215,6 @@ mod tests {
                 dirs: &dirs,
                 package_dir: PathBuf::new(),
                 files: &files,
-                repeated: false,
                 start: Instant::now(),
                 target_dir: dir.path().to_path_buf(),
                 package: "p".to_owned(),

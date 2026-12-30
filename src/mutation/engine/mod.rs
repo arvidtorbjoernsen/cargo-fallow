@@ -116,11 +116,14 @@ fn build_command(tree: TestTree<'_>, jobs: usize) -> Command {
 /// The build of the unit tests and the integration tests that does not stop at the
 /// first target with an error. `cargo test` has no `--keep-going`. This build makes a
 /// part of the targets of [`build_command`] with the same profile, so that command
-/// uses its results again.
+/// uses the dependencies again.
 fn keep_going_command(tree: TestTree<'_>, jobs: usize) -> Command {
     let mut command = cargo(tree.dir, tree.target_dir, jobs);
     command.args(["build", "--tests", "--profile=test", "--keep-going"]);
     command.arg("--message-format=json");
+    // When a crate compiles one file two times, an incremental build gives an error of
+    // that file two times. `Refusals` then counts one build as two builds.
+    command.env("CARGO_INCREMENTAL", "0");
     finish_command(command, tree)
 }
 
@@ -265,8 +268,6 @@ pub struct Engine<'a> {
     pub package_dir: PathBuf,
     /// The source files of the package.
     pub files: &'a [CrateFile],
-    /// True when one crate can compile a file more than one time.
-    pub repeated: bool,
     /// The start of the command.
     pub start: Instant,
     /// The target folder of the workspace, which holds the cache folder.
@@ -379,8 +380,7 @@ impl Engine<'_> {
             selector: selector.as_ref(),
             journal: journal.as_ref(),
             typecheck: typecheck.as_ref(),
-            // One build of a repeated file can give one error two times.
-            refused: (!self.repeated).then_some(&refused),
+            refused: Some(&refused),
         };
         let all_jobs = (schema_jobs.clone(), rebuild_jobs.clone());
         let (mut stopped_by, resumed) = self.run_jobs(

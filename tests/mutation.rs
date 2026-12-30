@@ -806,6 +806,7 @@ fn a_file_that_two_modules_share_keeps_the_rebuild_of_a_return_value() {
     for second in [
         "#[path = \"shared.rs\"]\npub mod second;",
         "pub mod second {\n    include!(\"shared.rs\");\n}",
+        "macro_rules! m {\n    ($f:literal) => {\n        #[path = $f]\n        pub mod second;\n    };\n}\nm!(\"shared.rs\");",
     ] {
         let files = [
             ("src/lib.rs", &*lib(second)),

@@ -372,8 +372,6 @@ The mutant still gets a rebuild when this error is not sufficient proof, for exa
 - The rebuild does not compile the target that gives the error.
 - The function, or an item around it, has an attribute macro. The macro can change
   the type of the body.
-- The package has a `path` attribute of a module or an `include!` of a source file.
-  One build can then compile one file two times, and give the error two times.
 
 Each round of the removal loop builds the unit tests and the integration tests
 with `cargo build --keep-going`, so one target with an error does not hide the

@@ -40,8 +40,6 @@ pub struct Collected {
     pub skipped: Vec<SkippedFile>,
     /// The `.rs` files under the target root folders that the walk did not reach.
     pub unreached: u32,
-    /// True when one crate can compile a file more than one time.
-    pub repeated: bool,
 }
 
 /// Walks the module tree of each target.
@@ -53,31 +51,10 @@ pub fn collect(workspace: &Path, targets: &[TargetRoot]) -> Collected {
     });
     let unreached = walked.unreached(&FolderLists::new(workspace));
     Collected {
-        repeated: walked.files.iter().any(|file| can_repeat(&file.original)),
         files: walked.files,
         skipped: walked.skipped,
         unreached,
     }
-}
-
-/// True when `source` can compile a file a second time. Only a `path` attribute and an
-/// `include!` can do that. This reads the text, because a macro can hold them too. An
-/// `include!` from `OUT_DIR` reads generated code, which has no mutants.
-fn can_repeat(source: &str) -> bool {
-    if !source.contains("path") && !source.contains("include") {
-        return false;
-    }
-    let text: String = source.split_whitespace().collect();
-    let named = text.split("path=\"").skip(1);
-    text.contains("#[path=")
-        || named
-            .filter_map(|rest| rest.split('"').next())
-            .any(|path| path.strip_suffix(".rs").is_some())
-        || text
-            .split("include!")
-            .skip(1)
-            .filter_map(|rest| rest.split(';').next())
-            .any(|call| !call.contains("OUT_DIR"))
 }
 
 fn load_file(workspace: &Path, visit: &Visit) -> Result<CrateFile, String> {
@@ -182,20 +159,5 @@ mod tests {
         assert!(!to.join("target").exists());
         assert!(!to.join(".git").exists());
         assert!(!to.join("src/.git").exists());
-    }
-
-    #[test]
-    fn a_path_attribute_and_an_include_can_repeat_a_file() {
-        for (source, repeats) in [
-            ("#[path = \"s.rs\"]\nmod b;", true),
-            ("m! { #[path = $file] mod b; }", true),
-            ("#[cfg_attr(unix, path = \"unix.rs\")] mod b;", true),
-            ("mod b { include!(\"s.rs\"); }", true),
-            ("include!(concat!(env!(\"OUT_DIR\"), \"/s.rs\"));", false),
-            ("#[get(path = \"/users\")] fn f() {}", false),
-            ("const A: &str = include_str!(\"s.rs\");", false),
-        ] {
-            assert_eq!(can_repeat(source), repeats, "{source}");
-        }
     }
 }

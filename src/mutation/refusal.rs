@@ -88,8 +88,7 @@ impl<'a> Refusals<'a> {
             self.built.clone_from(&build.built);
             return;
         }
-        // One build gives an error at one place one time. The engine does not use the
-        // result when a crate can compile one file two times.
+        // One build gives an error at one place one time, because it is not incremental.
         let mut counts = BTreeMap::new();
         for (index, error) in build.errors.iter().enumerate() {
             let (Some(TRAIT_NOT_IMPLEMENTED), Some(target)) =

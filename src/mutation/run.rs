@@ -383,7 +383,6 @@ impl<'a> Run<'a> {
             dirs,
             package_dir: package_folder(self.member),
             files,
-            repeated: false,
             start: self.start,
             target_dir: self.workspace.target_dir.as_std_path().to_path_buf(),
             package: self.member.name.clone(),
@@ -415,9 +414,7 @@ impl<'a> Run<'a> {
         )
         .map_err(|err| failure("copy the source tree", &err))?;
         let sources = self.files(&dirs.scratch)?;
-        let mut engine = self.engine(&guard, dirs, &sources.collected.files);
-        engine.repeated = sources.collected.repeated;
-        let (rows, stages) = engine.run()?;
+        let (rows, stages) = self.engine(&guard, dirs, &sources.collected.files).run()?;
         Ok(self.report(rows, stages, sources, guard.kills()))
     }
 
