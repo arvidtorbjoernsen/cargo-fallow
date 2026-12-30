@@ -156,7 +156,7 @@ pub struct Owner {
     /// The index of the crate in the module graph of the run. A library and a
     /// binary of one package can have one name.
     pub krate: usize,
-    /// The index of the module of the file in the module graph of the run. Two
+    /// The index of the module of the item in the module graph of the run. Two
     /// modules of one crate can include one file.
     pub module: usize,
     /// The item path from the module of its file.

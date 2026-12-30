@@ -9,7 +9,7 @@ use std::collections::hash_map::Entry;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::live::Live;
-use super::{Finding, FindingKind};
+use super::{Finding, FindingKind, Surface};
 use crate::graph::{Graph, ItemId};
 
 /// The file, the line and the column of the name of an item.
@@ -20,31 +20,67 @@ pub(super) fn place(graph: &Graph, item: ItemId) -> Place<'_> {
     (graph.item_file(entry), entry.line, entry.column)
 }
 
-/// Removes the step `#[cfg(test)]` from an item when a build without tests needs a
-/// copy of it. The copy can have no finding: the public rules do not judge a `pub`
+/// Corrects the step of a finding that only tests need for the copies of the item in
+/// other crates. A copy can have no finding: the public rules do not judge a `pub`
 /// item of an example.
+///
+/// `#[cfg(test)]` is correct when no build without tests needs a copy. A copy that
+/// nothing reaches does not change that, but code that names it needs the attribute
+/// too.
 pub(super) fn correct_steps(graph: &Graph, live: &Live, findings: &mut [Finding]) {
-    let places: FxHashSet<Place<'_>> = findings
+    let tested: FxHashSet<Key<'_>> = findings
         .iter()
         .filter(|finding| finding.test_only)
-        .map(|finding| place(graph, finding.item))
+        .map(|finding| key(graph, finding))
         .collect();
-    if places.is_empty() {
+    if tested.is_empty() {
         return;
     }
-    let needed: FxHashSet<(Place<'_>, &str)> = live
-        .production
-        .iter()
-        .map(|&item| (place(graph, item), graph.items[item].name.as_str()))
-        .filter(|(place, _)| places.contains(place))
-        .collect();
-    for finding in findings {
-        let name = graph.items[finding.item].name.as_str();
-        if finding.test_only && needed.contains(&(place(graph, finding.item), name)) {
-            finding.test_only = false;
-            finding.named_outside_tests = false;
+    let mut copies: FxHashMap<Place<'_>, Vec<ItemId>> = FxHashMap::default();
+    for (file, line, column, ..) in &tested {
+        copies.entry((*file, *line, *column)).or_default();
+    }
+    for item in 0..graph.items.len() {
+        if let Some(copies) = copies.get_mut(&place(graph, item)) {
+            copies.push(item);
         }
     }
+    for finding in findings {
+        if !tested.contains(&key(graph, finding)) {
+            continue;
+        }
+        let name = &graph.items[finding.item].name;
+        let others = || {
+            copies[&place(graph, finding.item)]
+                .iter()
+                .filter(|&&copy| copy != finding.item && graph.items[copy].name == *name)
+        };
+        let own = !finding.test_only && live.production.contains(&finding.item);
+        if own || others().any(|copy| live.production.contains(copy)) {
+            finding.test_only = false;
+            finding.named_outside_tests = false;
+        } else {
+            finding.test_only = true;
+            finding.named_outside_tests |= others().any(|copy| live.named.contains(copy));
+        }
+    }
+}
+
+/// Removes the public findings on an item when another crate that is no library holds
+/// a copy and re-exports it with `pub use`. rustc rejects that `use` when the item is
+/// not `pub`. In a library, the finding on the re-export comes first.
+pub(super) fn keep_reexported(graph: &Graph, surface: &Surface, findings: &mut Vec<Finding>) {
+    let places: FxHashSet<(Place<'_>, &str)> = surface
+        .pub_use_targets
+        .iter()
+        .filter(|&&item| !graph.crates[graph.items[item].krate].kind.is_library())
+        .map(|&item| (place(graph, item), graph.items[item].name.as_str()))
+        .collect();
+    findings.retain(|finding| {
+        let name = graph.items[finding.item].name.as_str();
+        finding.kind == FindingKind::UnnecessaryRestricted
+            || !places.contains(&(place(graph, finding.item), name))
+    });
 }
 
 /// What the findings on the copies of one item have in common: the file, the

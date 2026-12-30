@@ -262,7 +262,7 @@ fn owner(graph: &Graph, item: ItemId) -> Owner {
     Owner {
         package: graph.crates[krate].package.clone(),
         krate,
-        module: graph.file_module(item),
+        module: graph.items[item].module,
         path_in_file: graph.path_in_file(item),
     }
 }

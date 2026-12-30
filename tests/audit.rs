@@ -615,6 +615,15 @@ fn a_finding_in_an_included_file_keeps_its_mark_when_its_modules_change() {
         &[("src/both.rs", &twin)],
         &[false, true],
     );
+    let inline = |body: &str| {
+        format!("mod a {{\n{body}}}\nmod b {{\n{body}}}\nfn main() {{ a::outer(); b::outer(); }}\n")
+    };
+    assert_shared_marks(
+        "two inline modules get one file, with a new item",
+        &[("src/main.rs", &inline(&old))],
+        &[("src/main.rs", &inline(include)), ("src/both.rs", &twin)],
+        &[false, true],
+    );
 }
 
 /// The saved baseline has the id of the first target. The report has the id of the

@@ -17,7 +17,7 @@ pub(super) struct Live {
     pub(super) any: FxHashSet<ItemId>,
     /// The items that code outside `cfg(test)` names, also when only a test
     /// reaches that code.
-    named: FxHashSet<ItemId>,
+    pub(super) named: FxHashSet<ItemId>,
 }
 
 impl Live {

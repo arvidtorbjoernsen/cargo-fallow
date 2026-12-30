@@ -721,7 +721,9 @@ fn leave_out_named(
         let place = error_place(line);
         take(kept, &mut left, COMPILER_ERROR, line, |edit| {
             names.contains(visibility::last_segment(&edit.item))
-                || place.is_some_and(|(file, at)| edit.path == file && u64::from(edit.line) == at)
+                || place
+                    .as_ref()
+                    .is_some_and(|(file, at)| edit.path == *file && u64::from(edit.line) == *at)
         });
     }
     for warning in warned {
@@ -793,13 +795,15 @@ fn take(
 }
 
 /// The file and the line of a compiler message line in the short format
-/// `file:line:column: error...`.
-fn error_place(line: &str) -> Option<(&str, u64)> {
+/// `file:line:column: error...`. For a module with `#[path = "../util.rs"]`, rustc
+/// writes `src/../util.rs`.
+fn error_place(line: &str) -> Option<(String, u64)> {
     let mut parts = line.splitn(4, ':');
     let file = parts.next()?;
     let at = parts.next()?.parse().ok()?;
     parts.next()?.parse::<u64>().ok()?;
-    (!file.is_empty()).then_some((file, at))
+    let clean = crate::modules::normalize(Path::new(file));
+    (!file.is_empty()).then(|| (clean.unwrap_or_else(|| file.to_owned()), at))
 }
 
 /// The most write and check rounds. A round after a failed `cargo check`
@@ -827,7 +831,8 @@ fn check_all(
     flags: &[String],
     all_features: bool,
 ) -> Result<Vec<crate::workspace::Diagnostic>, String> {
-    let mut all = workspace::cargo_check(manifest, root, flags, all_features)?;
+    let found = workspace::cargo_check(manifest, root, flags, all_features)?;
+    let mut all = rebased(found, &root.join("Cargo.toml"), root);
     for consumer in consumers {
         let found = workspace::cargo_check(Some(consumer), root, flags, false)?;
         all.extend(rebased(found, consumer, root));
@@ -835,9 +840,9 @@ fn check_all(
     Ok(all)
 }
 
-/// The messages of a consumer check with paths relative to the workspace
-/// root. rustc writes them relative to the consumer root, for example
-/// `../core/src/lib.rs` for a file of the workspace.
+/// The messages of a check with paths relative to the workspace root and without
+/// `..`. rustc writes them relative to the root of the checked workspace, for example
+/// `../core/src/lib.rs` in a consumer.
 fn rebased(
     found: Vec<crate::workspace::Diagnostic>,
     consumer: &Path,
@@ -1386,6 +1391,17 @@ mod tests {
         assert_eq!(deps_left[0].skip_reason, Some(guard::LOAD_ERROR));
         assert_eq!(deps_left[0].diagnostic.as_deref(), Some(message));
         assert_eq!(deps.len(), 1);
+    }
+
+    /// rustc writes `core/src/../util.rs` for `#[path = "../util.rs"]`. The edit has the
+    /// path without `..`.
+    #[test]
+    fn an_error_in_a_file_above_the_source_folder_names_its_edit() {
+        let mut kept = vec![edit("x::helper", "core/util.rs"), edit("x::b", "b.rs")];
+        let error = "core/src/../util.rs:1:5: error[E0364]: the re-export is not possible";
+        let left = leave_out(&mut kept, Some(error), &[]);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].path, "core/util.rs");
     }
 
     #[test]
